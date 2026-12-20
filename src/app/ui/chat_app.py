@@ -1,0 +1,587 @@
+﻿
+import sys
+import re
+import subprocess
+import time
+import os
+import json
+import shutil
+import uuid
+from urllib.parse import quote
+from pathlib import Path
+
+import requests
+
+from PySide6.QtCore import QThread, Signal, QUrl
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QPushButton,
+    QLabel,
+    QStackedWidget,
+    QTextEdit,
+    QLineEdit,
+)
+
+WORKSPACE = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(WORKSPACE))
+
+from app.core.engine import JazAIEngine
+
+APP_DATA_DIR = Path(
+    os.environ.get(
+        "LOCALAPPDATA",
+        str(Path.home() / "AppData" / "Local")
+    )
+) / "JazAI"
+
+CONFIG_DIR = APP_DATA_DIR / "config"
+DATA_DIR = APP_DATA_DIR / "data"
+HINDSIGHT_DATA_DIR = DATA_DIR / "hindsight"
+
+OBSERVATION_FILE = CONFIG_DIR / "observation.json"
+MEMORY_FILE = CONFIG_DIR / "memory.json"
+
+OLLAMA_URL = "http://127.0.0.1:11434/api/tags"
+HINDSIGHT_URL = "http://127.0.0.1:8888"
+HINDSIGHT_HEALTH_URL = HINDSIGHT_URL + "/openapi.json"
+DASHBOARD_URL = "http://127.0.0.1:9999"
+
+
+def find_ollama():
+    discovered = shutil.which("ollama")
+    if discovered:
+        return discovered
+
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
+        Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "Ollama" / "ollama.exe",
+    ]
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+
+    return None
+
+
+def find_hindsight():
+    discovered = shutil.which("hindsight-api")
+    if discovered:
+        return discovered
+
+    candidates = [
+        Path(sys.executable).parent / "Scripts" / "hindsight-api.exe",
+        Path(sys.prefix) / "Scripts" / "hindsight-api.exe",
+    ]
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+
+    return None
+
+
+def load_or_create_bank_id():
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+    if MEMORY_FILE.exists():
+        try:
+            settings = json.loads(
+                MEMORY_FILE.read_text(encoding="utf-8")
+            )
+            bank_id = settings.get("bank_id")
+
+            if (
+                isinstance(bank_id, str)
+                and re.fullmatch(r"jazai-[0-9a-f]{32}", bank_id)
+            ):
+                return bank_id
+
+        except (OSError, ValueError, TypeError):
+            pass
+
+        raise RuntimeError(
+            "The JazAI memory configuration is invalid. "
+            "Please preserve memory.json and repair it before continuing."
+        )
+
+    bank_id = "jazai-" + uuid.uuid4().hex
+    temporary_file = MEMORY_FILE.with_suffix(".tmp")
+
+    temporary_file.write_text(
+        json.dumps({"bank_id": bank_id}, indent=4),
+        encoding="utf-8"
+    )
+    temporary_file.replace(MEMORY_FILE)
+
+    return bank_id
+
+
+def load_observation_setting():
+    try:
+        with open(OBSERVATION_FILE, "r", encoding="utf-8") as file:
+            settings = json.load(file)
+            return bool(settings.get("enabled", False))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def save_observation_setting(enabled):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+    temporary_file = OBSERVATION_FILE.with_suffix(".tmp")
+
+    with open(temporary_file, "w", encoding="utf-8") as file:
+        json.dump({"enabled": bool(enabled)}, file, indent=4)
+
+    temporary_file.replace(OBSERVATION_FILE)
+
+
+def online(url):
+    try:
+        return requests.get(url, timeout=2).ok
+    except requests.RequestException:
+        return False
+
+
+def start_service(command, env=None):
+    try:
+        subprocess.Popen(
+            command,
+            cwd=str(WORKSPACE),
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW
+        )
+        return True
+    except Exception as error:
+        print("Could not start service:", error)
+        return False
+
+
+def start_required_services():
+    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    HINDSIGHT_DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    if not online(OLLAMA_URL):
+        ollama_exe = find_ollama()
+
+        if not ollama_exe:
+            print("Ollama executable was not found.")
+        else:
+            start_service([ollama_exe, "serve"])
+
+    for _ in range(30):
+        if online(OLLAMA_URL):
+            break
+        time.sleep(1)
+
+    if not online(HINDSIGHT_HEALTH_URL):
+        hindsight_exe = find_hindsight()
+
+        if not hindsight_exe:
+            print("Hindsight API executable was not found.")
+        else:
+            env = os.environ.copy()
+            env["HINDSIGHT_API_LLM_PROVIDER"] = "ollama"
+            env["HINDSIGHT_API_LLM_BASE_URL"] = "http://127.0.0.1:11434/v1"
+            env["HINDSIGHT_API_LLM_MODEL"] = "qwen3.5:2b"
+            env["HINDSIGHT_API_LLM_MAX_CONCURRENT"] = "1"
+            env["HINDSIGHT_API_ENABLE_OBSERVATIONS"] = "false"
+            env["HINDSIGHT_API_DATABASE_URL"] = (
+                "pg0?data_dir=" + quote(
+                    str(HINDSIGHT_DATA_DIR),
+                    safe=""
+                )
+            )
+
+            start_service([
+                hindsight_exe,
+                "--host", "127.0.0.1",
+                "--port", "8888",
+                "--log-level", "info"
+            ], env)
+
+    for _ in range(90):
+        if online(HINDSIGHT_HEALTH_URL):
+            break
+        time.sleep(1)
+
+
+class ChatWorker(QThread):
+    completed = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, engine, message):
+        super().__init__()
+        self.engine = engine
+        self.message = message
+
+    def run(self):
+        try:
+            answer = self.engine.respond(self.message)
+            self.completed.emit(answer)
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
+class JazAIWindow(QMainWindow):
+
+    def __init__(self):
+        super().__init__()
+
+        self.engine = JazAIEngine(bank_id=load_or_create_bank_id())
+        self.worker = None
+
+        self.observation_enabled = load_observation_setting()
+        self.engine.observation_enabled = self.observation_enabled
+
+        self.setWindowTitle("JazAI")
+        self.resize(1200, 780)
+        self.setMinimumSize(850, 600)
+
+        self.setStyleSheet("""
+            QMainWindow, QWidget {
+                background: #151820;
+                color: #e8eaf0;
+                font-family: Segoe UI;
+                font-size: 14px;
+            }
+            QPushButton {
+                background: #242a36;
+                color: #e8eaf0;
+                border: none;
+                border-radius: 7px;
+                padding: 12px;
+                text-align: left;
+            }
+            QPushButton:hover {
+                background: #343e50;
+            }
+            QPushButton:checked {
+                background: #315c82;
+            }
+            QTextEdit, QLineEdit {
+                background: #202530;
+                border: 1px solid #394252;
+                border-radius: 7px;
+                padding: 10px;
+                color: white;
+            }
+        """)
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        main = QHBoxLayout(root)
+
+        sidebar = QVBoxLayout()
+
+        logo = QLabel("JazAI")
+        logo.setStyleSheet(
+            "font-size: 28px; font-weight: bold; padding: 12px;"
+        )
+        sidebar.addWidget(logo)
+
+        self.pages = QStackedWidget()
+        self.nav_buttons = []
+
+        for name, index in [
+            ("Chat", 0),
+            ("Brain Viewer", 1),
+            ("System Monitor", 2),
+            ("Settings", 3)
+        ]:
+            button = QPushButton(name)
+            button.setCheckable(True)
+            button.clicked.connect(
+                lambda checked=False, i=index: self.change_page(i)
+            )
+            sidebar.addWidget(button)
+            self.nav_buttons.append(button)
+
+        sidebar.addStretch()
+        sidebar.addWidget(QLabel("Local AI Assistant"))
+
+        self.create_chat_page()
+        self.create_brain_page()
+        self.create_monitor_page()
+        self.create_settings_page()
+
+        main.addLayout(sidebar, 1)
+        main.addWidget(self.pages, 5)
+
+        self.change_page(0)
+        self.update_observation_button()
+
+    def create_chat_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("JazAI Chat")
+        title.setStyleSheet("font-size: 24px; font-weight: bold;")
+
+        self.observation_button = QPushButton()
+        self.observation_button.setCheckable(True)
+        self.observation_button.setChecked(
+            self.observation_enabled
+        )
+        self.observation_button.clicked.connect(
+            self.toggle_observation
+        )
+
+        self.chat_display = QTextEdit()
+        self.chat_display.setReadOnly(True)
+        self.chat_display.setPlaceholderText(
+            "Start a conversation with JazAI."
+        )
+
+        input_row = QHBoxLayout()
+
+        self.chat_input = QLineEdit()
+        self.chat_input.setPlaceholderText("Type your message...")
+        self.chat_input.returnPressed.connect(self.send_message)
+
+        self.send_button = QPushButton("Send")
+        self.send_button.clicked.connect(self.send_message)
+
+        input_row.addWidget(self.chat_input, 5)
+        input_row.addWidget(self.send_button, 1)
+
+        layout.addWidget(title)
+        layout.addWidget(self.observation_button)
+        layout.addWidget(self.chat_display)
+        layout.addLayout(input_row)
+
+        self.pages.addWidget(page)
+
+    def create_brain_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("JazAI Brain")
+        title.setStyleSheet("font-size: 24px; font-weight: bold;")
+        layout.addWidget(title)
+
+        if online(DASHBOARD_URL):
+            try:
+                from PySide6.QtWebEngineWidgets import QWebEngineView
+
+                browser = QWebEngineView()
+                browser.setUrl(QUrl(DASHBOARD_URL))
+                layout.addWidget(browser)
+            except ImportError:
+                layout.addWidget(QLabel(
+                    "The optional Brain Dashboard is available, "
+                    "but the Qt WebEngine component is not installed."
+                ))
+        else:
+            layout.addWidget(QLabel(
+                "The Brain Dashboard is optional and is not currently "
+                "installed or running. JazAI chat and local memory "
+                "services can operate without it."
+            ))
+
+        self.pages.addWidget(page)
+
+    def create_monitor_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("System Monitor")
+        title.setStyleSheet("font-size: 24px; font-weight: bold;")
+
+        self.service_labels = [
+            QLabel("Ollama: Checking"),
+            QLabel("Hindsight: Checking"),
+            QLabel("Brain Dashboard: Checking")
+        ]
+
+        refresh = QPushButton("Check Services")
+        refresh.clicked.connect(self.check_services)
+
+        layout.addWidget(title)
+
+        for label in self.service_labels:
+            layout.addWidget(label)
+
+        layout.addWidget(refresh)
+        layout.addStretch()
+
+        self.pages.addWidget(page)
+        self.check_services()
+
+    def create_settings_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("Settings")
+        title.setStyleSheet("font-size: 24px; font-weight: bold;")
+
+        info = QLabel(
+            "Model: qwen3.5:2b\n"
+            "Memory: Hindsight\n"
+            "Voice: Disabled for now\n"
+            "Ollama: localhost:11434\n"
+            "Hindsight: localhost:8888"
+        )
+
+        self.settings_observation_status = QLabel()
+
+        layout.addWidget(title)
+        layout.addWidget(info)
+        layout.addWidget(self.settings_observation_status)
+        layout.addStretch()
+
+        self.pages.addWidget(page)
+
+    def update_observation_button(self):
+        if self.observation_enabled:
+            self.observation_button.setText(
+                "UNLOCKED - Conversation saving enabled"
+            )
+            self.observation_button.setStyleSheet(
+                "background-color: #245c3b; color: white;"
+            )
+            status = "Conversation saving: ON"
+        else:
+            self.observation_button.setText(
+                "LOCKED - Conversation saving paused"
+            )
+            self.observation_button.setStyleSheet(
+                "background-color: #713333; color: white;"
+            )
+            status = "Conversation saving: OFF"
+
+        if hasattr(self, "settings_observation_status"):
+            self.settings_observation_status.setText(status)
+
+    def toggle_observation(self, checked):
+        self.observation_enabled = bool(checked)
+        self.engine.observation_enabled = self.observation_enabled
+
+        try:
+            save_observation_setting(self.observation_enabled)
+        except OSError as error:
+            self.observation_enabled = not self.observation_enabled
+            self.engine.observation_enabled = self.observation_enabled
+            self.observation_button.setChecked(
+                self.observation_enabled
+            )
+            self.chat_display.append(
+                "<b style='color:#ff7777'>"
+                "Could not save observation setting:</b> "
+                + str(error)
+            )
+
+        self.update_observation_button()
+
+    def change_page(self, index):
+        self.pages.setCurrentIndex(index)
+
+        for i, button in enumerate(self.nav_buttons):
+            button.setChecked(i == index)
+
+    def send_message(self):
+        message = self.chat_input.text().strip()
+
+        if not message:
+            return
+
+        if self.worker is not None and self.worker.isRunning():
+            return
+
+        self.chat_input.clear()
+
+        safe_message = (
+            message.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+
+        self.chat_display.append(
+            "<b style='color:#79b8ff'>You:</b> "
+            + safe_message
+        )
+
+        self.chat_display.append("<i>JazAI is thinking...</i>")
+        self.send_button.setEnabled(False)
+
+        self.worker = ChatWorker(self.engine, message)
+        self.worker.completed.connect(self.show_answer)
+        self.worker.failed.connect(self.show_error)
+        self.worker.start()
+
+    def remove_thinking_message(self):
+        cursor = self.chat_display.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        cursor.select(cursor.SelectionType.BlockUnderCursor)
+        cursor.removeSelectedText()
+        cursor.deleteChar()
+
+    def show_answer(self, answer):
+        self.remove_thinking_message()
+
+        safe = (
+            answer.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\n", "<br>")
+        )
+
+        self.chat_display.append(
+            "<b style='color:#8fd694'>JazAI:</b> " + safe
+        )
+
+        self.send_button.setEnabled(True)
+        self.chat_input.setFocus()
+
+    def show_error(self, error):
+        self.remove_thinking_message()
+
+        safe_error = (
+            error.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+
+        self.chat_display.append(
+            "<b style='color:#ff7777'>Error:</b> "
+            + safe_error
+        )
+
+        self.send_button.setEnabled(True)
+
+    def check_services(self):
+        checks = [
+            ("Ollama", OLLAMA_URL),
+            ("Hindsight", HINDSIGHT_HEALTH_URL),
+            ("Brain Dashboard", DASHBOARD_URL)
+        ]
+
+        for label, (name, url) in zip(self.service_labels, checks):
+            label.setText(
+                name + (": Online" if online(url) else ": Offline")
+            )
+
+    def closeEvent(self, event):
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.wait()
+
+        self.engine.close()
+        event.accept()
+
+
+if __name__ == "__main__":
+    start_required_services()
+
+    app = QApplication(sys.argv)
+    window = JazAIWindow()
+    window.show()
+
+    sys.exit(app.exec())
+
+

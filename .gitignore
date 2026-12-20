@@ -1,0 +1,52 @@
+﻿# Private user data
+Catalog/
+**/Catalog/
+**/catalog/
+**/data/
+**/logs/
+*.db
+*.sqlite
+*.sqlite3
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*secret*
+*credential*
+*token*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Personal computer paths
+*.local.json
+local-config.json
+
+# Python environments and caches
+.venv/
+venv/
+.build-venv/
+__pycache__/
+*.pyc
+
+# Build artifacts and temporary tests
+build/
+dist/
+*.spec.bak
+*-test-venv/
+validation-build/
+wheelhouse-test/
+pyinstaller-work/
+
+# Windows and editor files
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+
+# Installer temporary files
+*.tmp
+*.log
+*.bak
