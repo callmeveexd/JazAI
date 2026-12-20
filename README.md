@@ -1,162 +1,92 @@
 # JazAI
 
-**A local-first AI desktop assistant for Windows, powered by Python, Ollama, Qwen, and Hindsight memory.**
+A private AI assistant that runs on your own Windows PC. It chats using a local model, remembers things only when you allow it, and can search an offline knowledge library.
 
-JazAI is an open-source project focused on bringing local AI conversation and long-term memory together in a desktop application.
+> **Status:** early public release. Everything under **Available now** works from source today. Everything under **Planned** is on the roadmap and is **not built yet**.
 
-The goal is to give users a locally operated assistant with control over conversation storage and memory.
+## Available now
 
----
+- **Local chat** with the `qwen3.5:2b` model through [Ollama](https://ollama.com). Nothing is sent to a cloud AI service.
+- **Long-term memory** through Hindsight, with a separate private memory bank for each installation.
+- **Observation Lock** (on by default): your messages are not saved to memory until you unlock it.
+- **Knowledge Library**: search offline knowledge, search the Kiwix catalog, and import `.zim` archives. See [docs/knowledge-library.md](docs/knowledge-library.md).
+- **Desktop app** with five pages: Chat, Brain Viewer, System Monitor, Settings and Knowledge Library.
 
-## Overview
+## Quick start
 
-JazAI combines three main components:
+You need Windows 10 or later, [Python 3.14](https://www.python.org/downloads/), [Git](https://git-scm.com/downloads) and [Ollama](https://ollama.com/download).
 
-| Component | Purpose |
-|---|---|
-| Python | Application logic and desktop interface |
-| Ollama | Runs the local language model |
-| Hindsight | Provides long-term memory |
-
-The default language model is `qwen3.5:2b`.
-
-## Features
-
-- **Local AI:** Connects to Ollama running on the user's computer.
-- **Desktop interface:** Built with PySide6.
-- **Long-term memory:** Uses Hindsight to retain and retrieve information.
-- **Installation-specific memory:** Generates a separate memory bank ID for each installation.
-- **Observation Lock:** Conversation saving is disabled by default.
-- **Conversation history:** Keeps the most recent 20 message objects in the active conversation.
-- **Service monitoring:** Checks local Ollama and Hindsight availability.
-- **Optional Brain Viewer:** Supports an optional local dashboard.
-
-## Privacy and Memory Controls
-
-JazAI is designed to give users control over whether new conversation messages are retained.
-
-**Observation Lock is enabled by default.**
-
-When locked:
-- New conversation messages are not saved to long-term memory.
-- Existing memory can still be retrieved.
-- Conversation history remains available during the active session.
-
-When conversation saving is enabled:
-- User messages can be retained by Hindsight.
-- Memory is stored through the local Hindsight service.
-
-Runtime configuration and memory data are stored under:
-
-`%LOCALAPPDATA%\JazAI`
-
-JazAI communicates with its local services through localhost. The language model runs through the user's local Ollama installation.
-
-## Requirements
-
-- Windows 10 or later.
-- Python 3.14.
-- Ollama.
-- Qwen model `qwen3.5:2b`.
-
-Python dependencies are pinned in `requirements.txt`.
-
-## Installation
-
-### 1. Install Python
-
-Install Python 3.14 and ensure Python is available from PowerShell.
-
-### 2. Install Ollama
-
-Download Ollama:
-
-https://ollama.com/
-
-Open PowerShell and download the model:
+Open PowerShell and run:
 
 ```powershell
+git clone https://github.com/callmeveexd/JazAI.git
+cd JazAI
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+py -m pip install -r requirements.txt
 ollama pull qwen3.5:2b
+py src\app\ui\chat_app.py
 ```
 
-### 3. Download JazAI
+JazAI starts Ollama and Hindsight for you if they are not already running. The first start can take a minute.
 
-Clone or download this repository from GitHub.
-
-If downloading the ZIP file, extract it to a folder on your computer.
-
-### 4. Open the project folder
-
-Open PowerShell in the main JazAI project folder, where `requirements.txt` is located.
-
-In File Explorer, open the folder, click the address bar, type `powershell`, and press Enter.
-
-### 5. Install dependencies
-
-Run:
+To start it again later:
 
 ```powershell
-python -m pip install --upgrade pip
-python -m pip install -r .\requirements.txt
+cd JazAI
+.\.venv\Scripts\Activate.ps1
+py src\app\ui\chat_app.py
 ```
 
-### 6. Launch JazAI
+## Using JazAI
 
-From the project folder, run:
+| Page | What it does |
+| --- | --- |
+| Chat | Talk to JazAI. The lock button turns conversation saving on or off. |
+| Brain Viewer | Shows the optional Brain Dashboard if you run it. |
+| System Monitor | Shows whether Ollama, Hindsight and the dashboard are online. |
+| Settings | Shows the current model, memory and service settings. |
+| Knowledge Library | Search offline knowledge, search the Kiwix catalog, import a `.zim` file. |
+
+## Knowledge Library
+
+The Knowledge Library is a local search database. JazAI adds the most relevant passages to the model's prompt when you ask a question. It does not retrain the model, and it is kept separate from your personal memory.
+
+- **Searching the Kiwix catalog** only looks up archive information. Your search phrase is sent to Kiwix over HTTPS. Nothing is downloaded.
+- **Importing a `.zim` file** reads an archive you choose from your own computer. To enable this, install the optional helper:
+
+  ```powershell
+  py -m pip install -r requirements-knowledge-library.txt
+  ```
+
+- **Everything imported is marked `unverified`.** Appearing in an archive does not make a statement true. Each archive's original license and attribution are kept with it.
+- The database is stored at `%LOCALAPPDATA%\JazAI\data\knowledge`, outside this repository.
+
+## Privacy
+
+- The model and the memory service run on your computer.
+- With the Observation Lock on, new messages are not saved. Memory that already exists can still be used to answer.
+- The only network request the Knowledge Library makes on its own is the Kiwix catalog search, and only when you click the button.
+
+## Run the tests
 
 ```powershell
-python .\src\app\ui\chat_app.py
+$env:PYTHONPATH = "src"
+py -m unittest discover -s tests
 ```
 
-JazAI checks for its local services and attempts to start Ollama and Hindsight when they are not already running.
+## Planned
 
-## Running Tests
+These are goals, in rough order. None of them exist yet.
 
-From the project folder:
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-The current tests use mocks for engine safeguards and do not require a live Ollama or Hindsight session.
-
-## Project Structure
-
-```text
-JazAI/
-├── LICENSE
-├── README.md
-├── requirements.txt
-├── src/
-│   └── app/
-│       ├── core/
-│       │   └── engine.py
-│       └── ui/
-│           └── chat_app.py
-└── tests/
-    └── test_engine.py
-```
-
-## Project Status
-
-This is the public source release of JazAI.
-
-A standalone Windows installer is not included in this release.
-
-Features and installation procedures may change as development continues.
-
-## Roadmap
-
-Planned areas for future development:
-
-- Improve installation and setup automation.
-- Expand automated testing.
-- Improve memory management and user controls.
-- Expand desktop interface functionality.
-- Improve packaging for Windows distribution.
+- [ ] **One installer.** A single Windows installer that sets up Python, Ollama, the model, memory and the app, so the commands above are no longer needed.
+- [ ] **Model fit check.** JazAI looks at your computer's memory, graphics card and disk, recommends a model that runs well on it, and asks before downloading or switching.
+- [ ] **Voice.** Speak to JazAI and hear it answer, using speech recognition and speech output that run locally.
+- [ ] **Voice and text commands.** JazAI can run actions on your computer when you ask. Planned safeguards: only actions from an approved list, a confirmation prompt before anything that changes or deletes data, and a log of everything it ran.
+- [ ] **ESP32 companion.** A small round ESP32 board with a screen, microphone and speaker, showing an animated JazAI mascot. The board connects over Wi-Fi to JazAI running on your PC. The PC does the listening, thinking and speaking, and the board is the face. The first target is a round ESP32-S3 board such as the Waveshare ESP32-S3 Touch AMOLED 1.75".
 
 ## License
 
-JazAI is distributed under the MIT License.
+JazAI is released under the [MIT License](LICENSE).
 
-See the [LICENSE](LICENSE) file for license terms.
+The optional `.zim` import helper (`src/app/core/zim_helper.py`) uses `libzim`, which is licensed GPL-3.0-or-later. It runs as a separate process and is not required to use JazAI. See [src/app/core/ZIM_HELPER_LICENSE.txt](src/app/core/ZIM_HELPER_LICENSE.txt).
