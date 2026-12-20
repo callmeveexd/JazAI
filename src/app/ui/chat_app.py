@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QLineEdit,
 )
+from PySide6.QtWidgets import (QFileDialog, QMessageBox, QInputDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit, QPushButton)
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(WORKSPACE))
@@ -293,7 +294,7 @@ class JazAIWindow(QMainWindow):
             ("Chat", 0),
             ("Brain Viewer", 1),
             ("System Monitor", 2),
-            ("Settings", 3)
+            ("Settings", 3), ("Knowledge Library", 4)
         ]:
             button = QPushButton(name)
             button.setCheckable(True)
@@ -310,6 +311,7 @@ class JazAIWindow(QMainWindow):
         self.create_brain_page()
         self.create_monitor_page()
         self.create_settings_page()
+        self.create_knowledge_page()
 
         main.addLayout(sidebar, 1)
         main.addWidget(self.pages, 5)
@@ -413,6 +415,90 @@ class JazAIWindow(QMainWindow):
 
         self.pages.addWidget(page)
         self.check_services()
+
+    def create_knowledge_page(self):
+        from app.core.knowledge_library import KnowledgeLibrary
+        self.knowledge_library = KnowledgeLibrary()
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        title = QLabel("Knowledge Library")
+        title.setStyleSheet("font-size: 24px; font-weight: bold;")
+        note = QLabel("Search offline knowledge or Kiwix's online catalog. Catalog search does not download archives.")
+        note.setWordWrap(True)
+        self.knowledge_query = QLineEdit()
+        self.knowledge_query.setPlaceholderText("Search knowledge...")
+        self.knowledge_results = QTextEdit()
+        self.knowledge_results.setReadOnly(True)
+        row = QHBoxLayout()
+        local_btn = QPushButton("Search Offline Library")
+        local_btn.clicked.connect(self.search_local_knowledge)
+        kiwix_btn = QPushButton("Search Kiwix Catalog")
+        kiwix_btn.clicked.connect(self.search_kiwix_catalog)
+        import_btn = QPushButton("Import Existing ZIM")
+        import_btn.clicked.connect(self.import_knowledge_zim)
+        row.addWidget(local_btn)
+        row.addWidget(kiwix_btn)
+        row.addWidget(import_btn)
+        self.knowledge_status = QLabel()
+        layout.addWidget(title)
+        layout.addWidget(note)
+        layout.addWidget(self.knowledge_query)
+        layout.addLayout(row)
+        layout.addWidget(self.knowledge_results)
+        layout.addWidget(self.knowledge_status)
+        self.pages.addWidget(page)
+        self.refresh_knowledge_status()
+
+    def refresh_knowledge_status(self):
+        if hasattr(self, "knowledge_library"):
+            stats = self.knowledge_library.stats()
+            self.knowledge_status.setText(
+                "Local library: %d documents / %d sources" % (stats["documents"], stats["sources"]))
+
+    def search_local_knowledge(self):
+        try:
+            rows = self.knowledge_library.search(self.knowledge_query.text(), 12)
+            blocks = []
+            for x in rows:
+                blocks.append("%s\nSource: %s\nVerification: %s\n%s\nURL: %s" % (
+                    x["title"], x["source_title"], x["verification_status"],
+                    x["content"][:1000], x["uri"] or "Not supplied"))
+            self.knowledge_results.setPlainText("\n\n".join(blocks) or "No matching local documents found.")
+            self.refresh_knowledge_status()
+        except Exception as error:
+            QMessageBox.critical(self, "Knowledge search failed", str(error))
+
+    def search_kiwix_catalog(self):
+        query = self.knowledge_query.text().strip()
+        if not query:
+            QMessageBox.information(self, "Kiwix Catalog", "Enter a search phrase first.")
+            return
+        self.knowledge_results.setPlainText("Searching Kiwix catalog...")
+        try:
+            rows = self.knowledge_library.search_kiwix_catalog(query)
+            blocks = []
+            for x in rows:
+                blocks.append("%s\n%s\nCatalog ID: %s\nLinks: %s" % (
+                    x["title"], x["summary"], x["id"], " | ".join(x["links"][:3])))
+            self.knowledge_results.setPlainText("\n\n".join(blocks) or "No catalog matches found.")
+        except Exception as error:
+            self.knowledge_results.setPlainText("Kiwix catalog request failed. Check internet access.\n" + str(error))
+
+    def import_knowledge_zim(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Select ZIM archive", "", "ZIM archives (*.zim)")
+        if not path:
+            return
+        limit, ok = QInputDialog.getInt(self, "Import limit", "Maximum HTML articles:", 1000, 1, 100000, 500)
+        if not ok:
+            return
+        try:
+            count = self.knowledge_library.import_zim(path, limit)
+            self.knowledge_results.setPlainText(
+                "Imported %d articles. All imported material remains unverified." % count)
+            self.refresh_knowledge_status()
+        except Exception as error:
+            QMessageBox.critical(self, "ZIM import failed", str(error) +
+                "\nInstall optional helper: py -m pip install -r requirements-knowledge-library.txt")
 
     def create_settings_page(self):
         page = QWidget()

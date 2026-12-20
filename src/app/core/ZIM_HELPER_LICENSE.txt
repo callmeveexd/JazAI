@@ -1,0 +1,8 @@
+ZIM HELPER THIRD-PARTY LICENSE NOTICE
+
+src/app/core/zim_helper.py is a separate-process helper using python-libzim/libzim.
+python-libzim is licensed under GNU GPL version 3 or later (GPL-3.0-or-later).
+See https://github.com/openzim/python-libzim and its LICENSE file.
+When distributing the helper or libzim binaries, include the complete applicable
+GPL license text, copyright notices and corresponding-source information.
+This notice is not a substitute for the complete GPL license.

@@ -50,3 +50,7 @@ Desktop.ini
 *.tmp
 *.log
 *.bak
+# JazAI local Knowledge Library
+*.zim
+*.zim.*
+*.py[cod]
