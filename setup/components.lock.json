@@ -32,7 +32,11 @@
   },
   "ollama_cpu": {
     "version": "0.40.24",
+    "file": "JazAI-Ollama-CPU-0.40.24.zip",
+    "sha256": "d819b952a5fffdeb8a6bffc1446dbc5948bdee8f4a302456917d2746abf13726",
+    "size": 34955489,
     "official_sha256": "facd06d85ff7375a14e8f32a0b32295357a8325500090b7768ab3d3b05dbda7d",
-    "note": "Run py tools/build_ollama_cpu.py to build and pin the trimmed package (adds file and sha256)."
+    "source": "https://github.com/ollama/ollama/releases/download/v0.40.24/ollama-windows-amd64.zip",
+    "note": "Official Windows zip without the CUDA, ROCm and Vulkan folders."
   }
 }
