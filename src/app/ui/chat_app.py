@@ -928,6 +928,7 @@ class JazAIWindow(QMainWindow):
 
         self.send_button.setEnabled(True)
         self.set_hud("ready")
+        self.hud.say("Sorry, that failed: " + str(error)[:200])
 
     # ---- the orb as its own window
     def toggle_sprite(self):
@@ -941,9 +942,21 @@ class JazAIWindow(QMainWindow):
             self.sprite_window = SpriteWindow()
             self.sprite_window.activate_requested.connect(self.bring_to_front)
             self.sprite_window.hidden_by_user.connect(lambda: sprite_config.save_settings(open=False))
+            self.sprite_window.quick.submitted.connect(self.quick_submit)
+            self.sprite_window.quick.talk_pressed.connect(self.begin_listening)
+            self.sprite_window.quick.talk_released.connect(self.finish_listening)
         self.sprite_window.set_state(self.hud.state)
+        self.sprite_window.quick.set_voice(self.voice_ready)
         self.sprite_window.show()
         sprite_config.save_settings(open=True)
+
+    def quick_submit(self, text):
+        """A message typed or spoken in the orb's quick chat; works while the main window is minimized."""
+        if self.worker is not None and self.worker.isRunning():
+            self.sprite_window.quick.set_reply("Still working on your last message...")
+            return
+        self.chat_input.setText(text)
+        self.send_message()
 
     def restore_sprite(self):
         if sprite_config.load_settings()["open"]:
@@ -1003,6 +1016,8 @@ class JazAIWindow(QMainWindow):
         self.voice_ready = bool(ok)
         self.talk_button.setEnabled(self.voice_ready)
         self.talk_button.setText("Hold to talk" if self.voice_ready else "Voice unavailable")
+        if self.sprite_window is not None:
+            self.sprite_window.quick.set_voice(self.voice_ready)
 
     def begin_listening(self):
         if not self.voice_ready or self.voice_listening:

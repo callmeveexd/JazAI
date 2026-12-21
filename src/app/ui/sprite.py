@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import QApplication, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMenu, QPushButton, QTextEdit, QVBoxLayout, QWidget, QLabel
 
 STATES = ("ready", "listening", "thinking", "speaking", "offline")
 COLORS = {"ready": "#42a5f5", "listening": "#ff9f43", "thinking": "#c792ea", "speaking": "#6fdc8c", "offline": "#5a6275"}
@@ -197,6 +197,93 @@ class SpriteWidget(_Animated):
         p.end()
 
 
+class QuickChat(QWidget):
+    """Small chat panel that opens next to the orb, so you can talk to JazAI with the main window minimized."""
+    submitted = Signal(str)
+    talk_pressed = Signal()
+    talk_released = Signal()
+    WIDTH = 340
+
+    def __init__(self):
+        super().__init__(None)
+        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setObjectName("quickchat")
+        self.setStyleSheet(
+            "#quickchat { background: #151820; border: 1px solid #394252; border-radius: 10px; }"
+            "QLabel { color: #9aa4b8; } QTextEdit, QLineEdit { background: #1d212c; color: #e8eaf0; border: 1px solid #2c3342; border-radius: 6px; padding: 4px; }"
+            "QPushButton { background: #2a3142; color: #e8eaf0; border: 0; border-radius: 6px; padding: 6px 10px; } QPushButton:disabled { color: #6b7385; }"
+            "QPushButton:pressed { background: #3a4560; }"
+        )
+        self.setFixedWidth(self.WIDTH)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 10)
+        self.status = QLabel("")
+        self.reply = QTextEdit()
+        self.reply.setReadOnly(True)
+        self.reply.setFixedHeight(110)
+        self.reply.setPlaceholderText("Replies show here.")
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("Ask JazAI...")
+        self.input.returnPressed.connect(self.send)
+        self.talk = QPushButton("Hold to talk")
+        self.talk.setEnabled(False)
+        self.talk.pressed.connect(self.talk_pressed.emit)
+        self.talk.released.connect(self.talk_released.emit)
+        self.send_button = QPushButton("Send")
+        self.send_button.clicked.connect(self.send)
+        row = QHBoxLayout()
+        row.addWidget(self.talk)
+        row.addWidget(self.send_button)
+        layout.addWidget(self.status)
+        layout.addWidget(self.reply)
+        layout.addWidget(self.input)
+        layout.addLayout(row)
+
+    def send(self):
+        text = self.input.text().strip()
+        if text:
+            self.input.clear()
+            self.submitted.emit(text)
+
+    def set_reply(self, text):
+        self.reply.setPlainText(str(text or ""))
+
+    def set_status(self, state):
+        self.status.setText({"thinking": "Thinking...", "listening": "Listening...", "speaking": "Speaking...",
+                             "offline": "Offline"}.get(state, ""))
+
+    def set_voice(self, ready):
+        self.talk.setEnabled(bool(ready))
+        self.talk.setText("Hold to talk" if ready else "Voice unavailable")
+
+    def place_near(self, orb):
+        self.adjustSize()
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else None
+        g = orb.frameGeometry()
+        x = g.center().x() - self.width() // 2
+        y = g.top() - self.height() - 6
+        if area:
+            if y < area.top():
+                y = g.bottom() + 6
+            x = max(area.left() + 4, min(x, area.right() - self.width() - 4))
+            y = max(area.top() + 4, min(y, area.bottom() - self.height() - 4))
+        self.move(int(x), int(y))
+
+    def open(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.input.setFocus()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+        else:
+            super().keyPressEvent(event)
+
+
 class SpriteWindow(_Animated):
     """Standalone orb: frameless, always on top (optional), draggable, with a caption for the last reply."""
     hidden_by_user = Signal()
@@ -204,6 +291,10 @@ class SpriteWindow(_Animated):
 
     def __init__(self, parent=None):
         super().__init__(None)
+        self.quick = QuickChat()
+        self._press_at = None
+        self._moved = False
+        self._double = False
         self.config = load_settings()
         self.size_px = self.config["size"]
         self.caption = ""
@@ -241,9 +332,11 @@ class SpriteWindow(_Animated):
 
     # content
     def say(self, text):
-        text = " ".join(str(text or "").split())
+        raw = str(text or "").strip()
+        text = " ".join(raw.split())
         if len(text) > 240:
             text = text[:237].rstrip() + "..."
+        self.quick.set_reply(raw)
         self.caption = text
         self.caption_until = time.monotonic() + max(5.0, min(20.0, len(text) / 14.0 + 4.0)) if text else 0.0
         self._retime()
@@ -269,7 +362,7 @@ class SpriteWindow(_Animated):
         w = self.width()
         bob = 3.0 * math.sin(t * 1.6) if self.state != "offline" else 0.0
         draw_orb(p, w / 2.0, self.size_px * 0.52 + bob, self.size_px * 0.34, self.state, t)
-        alpha = self.caption_alpha()
+        alpha = 0.0 if self.quick.isVisible() else self.caption_alpha()
         if alpha > 0:
             font = QFont(self.font())
             font.setPointSize(max(8, int(self.size_px / 17)))
@@ -288,25 +381,41 @@ class SpriteWindow(_Animated):
             p.setOpacity(1.0)
         p.end()
 
-    # input
+    # input: drag to move, click for quick chat, double-click for the main window
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            handle = self.windowHandle()
-            if handle is not None and hasattr(handle, "startSystemMove") and handle.startSystemMove():
-                self._drag_from = None
-            else:
-                self._drag_from = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._drag_from = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._press_at = event.globalPosition().toPoint()
+            self._moved = False
 
     def mouseMoveEvent(self, event):
         if self._drag_from is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_from)
+            here = event.globalPosition().toPoint()
+            if self._press_at is not None and (here - self._press_at).manhattanLength() > 4:
+                self._moved = True
+            if self._moved:
+                self.move(here - self._drag_from)
+                if self.quick.isVisible():
+                    self.quick.place_near(self)
 
-    def mouseReleaseEvent(self, _event):
+    def mouseReleaseEvent(self, event):
         self._drag_from = None
         self.remember_position()
+        if event.button() == Qt.MouseButton.LeftButton and not self._moved and not self._double:
+            self.toggle_quick()
+        self._double = False
 
     def mouseDoubleClickEvent(self, _event):
+        self._double = True
+        self.quick.hide()
         self.activate_requested.emit()
+
+    def toggle_quick(self):
+        if self.quick.isVisible():
+            self.quick.hide()
+        else:
+            self.quick.place_near(self)
+            self.quick.open()
 
     def remember_position(self):
         pos = self.pos()
@@ -324,12 +433,22 @@ class SpriteWindow(_Animated):
         top.setCheckable(True)
         top.setChecked(self.config["on_top"])
         top.triggered.connect(self.set_on_top)
+        chat = menu.addAction("Quick chat")
+        chat.triggered.connect(self.toggle_quick)
         show_main = menu.addAction("Show JazAI window")
         show_main.triggered.connect(self.activate_requested.emit)
         menu.addSeparator()
         hide = menu.addAction("Hide sprite")
         hide.triggered.connect(self.hide_by_user)
         menu.exec(event.globalPos())
+
+    def set_state(self, value):
+        super().set_state(value)
+        self.quick.set_status(self.state)
+
+    def closeEvent(self, event):
+        self.quick.close()
+        super().closeEvent(event)
 
     def set_size(self, size):
         self.size_px = int(size)
@@ -346,5 +465,6 @@ class SpriteWindow(_Animated):
 
     def hide_by_user(self):
         self.remember_position()
+        self.quick.hide()
         self.hide()
         self.hidden_by_user.emit()
