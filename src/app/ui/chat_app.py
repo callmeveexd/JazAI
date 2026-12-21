@@ -88,6 +88,10 @@ def find_hindsight():
     return None
 
 
+def find_npx():
+    return shutil.which("npx")
+
+
 def load_or_create_bank_id():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -151,18 +155,68 @@ def online(url):
         return False
 
 
-def start_service(command, env=None):
+STARTED_SERVICES = {}
+
+
+def start_service(command, env=None, name=None):
     try:
-        subprocess.Popen(
+        process = subprocess.Popen(
             command,
             cwd=str(WORKSPACE),
             env=env,
             creationflags=subprocess.CREATE_NO_WINDOW
         )
+        if name:
+            STARTED_SERVICES[name] = process
         return True
     except Exception as error:
         print("Could not start service:", error)
         return False
+
+
+def stop_embedded_postgres():
+    """Stop JazAI's own memory database cleanly (only the one in JazAI's data folder)."""
+    try:
+        pid_files = list(HINDSIGHT_DATA_DIR.rglob("postmaster.pid"))
+        pg_ctl = next((Path.home() / ".pg0").rglob("pg_ctl.exe"), None)
+        if not pid_files or pg_ctl is None:
+            return
+        for pid_file in pid_files:
+            subprocess.run(
+                [str(pg_ctl), "stop", "-D", str(pid_file.parent), "-m", "fast", "-w", "-t", "20"],
+                capture_output=True,
+                timeout=40,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+    except Exception as error:
+        print("Could not stop the memory database cleanly:", error)
+
+
+def stop_started_services():
+    """Stop Hindsight only if this app started it. A Hindsight that was already
+    running when JazAI opened is left alone."""
+    stopped_memory = False
+    for name in ("dashboard", "hindsight"):
+        process = STARTED_SERVICES.pop(name, None)
+        if process is None or process.poll() is not None:
+            continue
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=20,
+                    creationflags=subprocess.CREATE_NO_WINDOW
+                )
+            else:
+                process.terminate()
+            process.wait(timeout=20)
+        except Exception as error:
+            print("Could not stop", name + ":", error)
+        if name == "hindsight":
+            stopped_memory = True
+    if stopped_memory and os.name == "nt":
+        stop_embedded_postgres()
 
 
 def start_required_services():
@@ -207,12 +261,32 @@ def start_required_services():
                 "--host", "127.0.0.1",
                 "--port", "8888",
                 "--log-level", "info"
-            ], env)
+            ], env, name="hindsight")
 
     for _ in range(90):
         if online(HINDSIGHT_HEALTH_URL):
             break
         time.sleep(1)
+
+    # The Brain Dashboard needs Node.js. Start it if Node is installed.
+    if online(HINDSIGHT_HEALTH_URL) and not online(DASHBOARD_URL):
+        npx = find_npx()
+
+        if npx:
+            started = start_service([
+                npx,
+                "-y",
+                "@vectorize-io/hindsight-control-plane",
+                "--hostname", "127.0.0.1",
+                "--port", "9999",
+                "--api-url", HINDSIGHT_URL
+            ], name="dashboard")
+
+            if started:
+                for _ in range(60):
+                    if online(DASHBOARD_URL):
+                        break
+                    time.sleep(1)
 
 
 class ChatWorker(QThread):
@@ -400,9 +474,9 @@ class JazAIWindow(QMainWindow):
                 ))
         else:
             layout.addWidget(QLabel(
-                "The Brain Dashboard is optional and is not currently "
-                "installed or running. JazAI chat and local memory "
-                "services can operate without it."
+                "The Brain Dashboard is not running. It needs Node.js "
+                "(nodejs.org); once Node.js is installed, JazAI starts it "
+                "automatically. Chat and memory work without it."
             ))
 
         self.pages.addWidget(page)
@@ -623,8 +697,9 @@ class JazAIWindow(QMainWindow):
                 "Model switched",
                 "Chat now uses " + result["model"] + ".\n\n"
                 "The memory service keeps using the previous model until it restarts. "
-                "To apply it there too, restart your computer, or end hindsight-api.exe "
-                "in Task Manager and open JazAI again."
+                "To apply it there too, close JazAI and open it again. If the memory "
+                "service was started outside JazAI, end hindsight-api.exe in Task "
+                "Manager first."
             )
 
     def model_switch_failed(self, error):
@@ -792,7 +867,13 @@ class JazAIWindow(QMainWindow):
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
 
-        self.engine.close()
+        try:
+            self.engine.close()
+        except Exception as error:
+            print("JazAI did not close its memory connection cleanly:", error)
+        finally:
+            stop_started_services()
+
         event.accept()
 
 

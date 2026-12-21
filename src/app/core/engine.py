@@ -1,4 +1,5 @@
 ﻿import re
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from aiohttp import ClientResponseError
@@ -7,6 +8,40 @@ from app.core.knowledge_library import KnowledgeLibrary
 
 
 MAX_CONVERSATION_MESSAGES = 20
+
+
+class _ThreadBoundMemory:
+    """Runs every call to the memory client on one dedicated thread.
+
+    The memory client keeps a single asynchronous connection that belongs to
+    the thread it was first used on. JazAI answers each message on a new
+    thread, so without this the connection breaks after the first message
+    ("Timeout context manager should be used inside a task").
+    """
+
+    def __init__(self, factory):
+        self._worker = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="jazai-memory"
+        )
+        self._client = self._worker.submit(factory).result()
+
+    def __getattr__(self, name):
+        attribute = getattr(self._client, name)
+
+        if not callable(attribute):
+            return attribute
+
+        def call(*args, **kwargs):
+            return self._worker.submit(attribute, *args, **kwargs).result()
+
+        return call
+
+    def close(self):
+        try:
+            self._worker.submit(self._client.close).result(timeout=20)
+        finally:
+            self._worker.shutdown(wait=False)
 
 
 class JazAIEngine:
@@ -41,9 +76,11 @@ class JazAIEngine:
         self.hindsight_url = hindsight_url.rstrip("/")
         self.bank_id = bank_id
 
-        self.memory = Hindsight(
-            base_url=self.hindsight_url,
-            timeout=300
+        self.memory = _ThreadBoundMemory(
+            lambda: Hindsight(
+                base_url=self.hindsight_url,
+                timeout=300
+            )
         )
 
         self.conversation = []
@@ -288,6 +325,10 @@ You are JazAI, a personal AI assistant.
 
     def close(self):
 
-        self.memory.close()
-        self.knowledge.close()
+        try:
+            self.memory.close()
+        except Exception as error:
+            print("Memory connection did not close cleanly:", error)
+        finally:
+            self.knowledge.close()
 
