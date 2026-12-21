@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QTextEdit, QVBoxLayout, QWidget)
 
@@ -51,10 +51,19 @@ class BrainMapView(QWidget):
         self.message = "Loading the brain..."
         self.proj = {}
         self._drag = None
+        self._sprites = {}
+        self._signature = None
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
+
+    def showEvent(self, event):
         self.timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     # ---- data
     def set_message(self, text):
@@ -62,6 +71,10 @@ class BrainMapView(QWidget):
         self.update()
 
     def set_graph(self, merged, current_bank=None):
+        signature = (tuple(sorted(n["key"] for n in merged["nodes"])), len(merged["edges"]), current_bank)
+        if signature == self._signature and self.pos:
+            return                      # same memories: keep the picture exactly as it is
+        self._signature = signature
         previous = dict(self.pos)
         self.nodes, self.edges, self.banks = merged["nodes"], merged["edges"], merged["banks"]
         order = ([current_bank] if current_bank in self.banks else []) + [b for b in self.banks if b != current_bank]
@@ -75,9 +88,11 @@ class BrainMapView(QWidget):
                 self.degree[e["b"]] += 1
                 self.neighbors[e["a"]].add(e["b"])
                 self.neighbors[e["b"]].add(e["a"])
-        self.layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=previous)
-        self.layout.settle(60 if not previous else 10)
-        self.pos = self.layout.positions()
+        # Settle completely before showing anything, so the map never wobbles on screen.
+        layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=previous)
+        layout.alpha = 1.0
+        layout.settle(400 if len(self.nodes) <= 400 else 200)
+        self.pos = layout.positions()
         self.selected = self.hover = None
         self.message = "" if self.nodes else (
             "No memories in this brain yet. Chat with JazAI and what it keeps will appear here.")
@@ -100,15 +115,8 @@ class BrainMapView(QWidget):
         self.extent = max(40.0, max(math.dist(p, self.center) for p in pts))
 
     def _tick(self):
-        moved = False
-        if self.layout is not None and self.layout.step():
-            self.pos = self.layout.positions()
-            self._measure()
-            moved = True
-        if self.auto_rotate and self.nodes and self._drag is None and self.isVisible():
-            self.yaw += 0.006
-            moved = True
-        if moved and self.isVisible():
+        if self.auto_rotate and self.nodes and self._drag is None:
+            self.yaw += 0.005
             self.update()
 
     # ---- projection
@@ -117,7 +125,7 @@ class BrainMapView(QWidget):
         self.update()
 
     def radius(self, key):
-        return min(13.0, 5.0 + 1.5 * math.sqrt(self.degree.get(key, 0)))
+        return min(8.0, 3.2 + 0.9 * math.sqrt(self.degree.get(key, 0)))
 
     def project_all(self):
         left = 270
@@ -189,6 +197,32 @@ class BrainMapView(QWidget):
         self.reset_view()
 
     # ---- drawing
+    def sprite(self, color, r):
+        ratio = self.devicePixelRatioF()
+        size = max(4, int(round(r * 2)) + 4)
+        key = (color.name(), size, ratio)
+        pm = self._sprites.get(key)
+        if pm is None:
+            pm = QPixmap(int(size * ratio), int(size * ratio))
+            pm.setDevicePixelRatio(ratio)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            c, rr = size / 2.0, size / 2.0 - 2
+            grad = QRadialGradient(QPointF(c - rr * 0.35, c - rr * 0.35), rr * 1.5)
+            solid = QColor(color)
+            solid.setAlpha(255)
+            grad.setColorAt(0.0, solid.lighter(165))
+            grad.setColorAt(1.0, solid.darker(155))
+            q.setPen(Qt.NoPen)
+            q.setBrush(grad)
+            q.drawEllipse(QPointF(c, c), rr, rr)
+            q.end()
+            if len(self._sprites) > 300:
+                self._sprites.clear()
+            self._sprites[key] = pm
+        return pm, size
+
     def node_color(self, node):
         if len(self.banks) > 1:
             return _color(self.bank_color.get(node["bank"]))
@@ -222,24 +256,19 @@ class BrainMapView(QWidget):
             p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
         label_font = QFont(self.font())
         label_font.setPointSize(8)
-        shaded = len(self.nodes) <= 500
         for key in sorted(proj, key=lambda k: proj[k][3]):          # far to near
             node = self.by_key[key]
             sx, sy, f, depth = proj[key]
             r = self.radius(key) * f
             dim = near is not None and key not in near
-            base = self.node_color(node)
-            fog = 0.45 + 0.55 * depth
-            base.setAlpha(55 if dim else int(255 * fog))
-            p.setPen(QPen(QColor("#ffffff") if key == focus else QColor(0, 0, 0, 0), 2))
-            if shaded and not dim:
-                grad = QRadialGradient(QPointF(sx - r * 0.35, sy - r * 0.35), r * 1.4)
-                grad.setColorAt(0.0, base.lighter(170))
-                grad.setColorAt(1.0, base.darker(150))
-                p.setBrush(QBrush(grad))
-            else:
-                p.setBrush(base)
-            p.drawEllipse(QPointF(sx, sy), r, r)
+            pm, size = self.sprite(self.node_color(node), r)
+            p.setOpacity(0.2 if dim else 0.5 + 0.5 * depth)
+            p.drawPixmap(QPointF(sx - size / 2.0, sy - size / 2.0), pm)
+            p.setOpacity(1.0)
+            if key == focus:
+                p.setPen(QPen(QColor("#ffffff"), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(QPointF(sx, sy), r + 1.5, r + 1.5)
             if not dim and (key == focus or (self.zoom > 2.2 and depth > 0.5)):
                 p.setFont(label_font)
                 p.setPen(QColor("#cfd6e6"))
