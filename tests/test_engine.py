@@ -70,6 +70,9 @@ class EngineSafeguardTests(unittest.TestCase):
             for i in range(24)
         ]
         engine.recall = Mock(return_value="")
+        engine.persona_settings = {}
+        engine.reply_will_be_spoken = False
+        engine.knowledge = Mock(context_for=Mock(return_value=""))
 
         fake_response = Mock()
         fake_response.json.return_value = {

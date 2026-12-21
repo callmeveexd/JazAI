@@ -7,12 +7,13 @@ import os
 import json
 import shutil
 import uuid
+import concurrent.futures
 from urllib.parse import quote
 from pathlib import Path
 
 import requests
 
-from PySide6.QtCore import QThread, Signal, QUrl, QTimer
+from PySide6.QtCore import QThread, Signal, QUrl, QTimer, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -37,6 +38,7 @@ from app.core import voice_client
 from app.core import commands
 from app.core import updater
 from app.core import persona
+from app.core import companion
 from app.ui.brain_view import BrainPage
 
 APP_DATA_DIR = Path(
@@ -328,12 +330,19 @@ class FunctionWorker(QThread):
 
 
 class JazAIWindow(QMainWindow):
+    companion_request = Signal(str, object)
 
     def __init__(self):
         super().__init__()
 
         self.engine = JazAIEngine(model=load_model(), bank_id=load_or_create_bank_id())
         self.worker = None
+        self.silent_next_reply = False
+        self.last_command_reply = ""
+        self.companion_server = None
+        self.companion_desk = companion.PairingDesk()
+        self.companion_processes = []
+        self.companion_request.connect(self.companion_ask)
 
         self.observation_enabled = load_observation_setting()
         self.engine.observation_enabled = self.observation_enabled
@@ -416,6 +425,7 @@ class JazAIWindow(QMainWindow):
         self.change_page(0)
         self.update_observation_button()
         self.start_voice_in_background()
+        self.start_companion_if_enabled()
         self.check_for_update()
 
     def create_chat_page(self):
@@ -760,6 +770,7 @@ class JazAIWindow(QMainWindow):
         self.add_voice_controls(layout)
         self.add_persona_controls(layout)
         self.add_command_controls(layout)
+        self.add_companion_controls(layout)
         self.add_update_controls(layout)
         layout.addStretch()
 
@@ -979,6 +990,9 @@ class JazAIWindow(QMainWindow):
             self.run_voice_task(lambda _progress: voice_client.stop_speaking(), None, lambda e: print("Voice:", e))
 
     def speak_reply(self, answer):
+        if self.silent_next_reply:
+            self.silent_next_reply = False
+            return
         if not self.voice_ready or not voice_client.load_settings()["speak_replies"]:
             return
         self.run_voice_task(lambda _progress: voice_client.speak(answer), None, lambda e: print("Voice:", e))
@@ -1050,6 +1064,7 @@ class JazAIWindow(QMainWindow):
                     reply = "I could not do that: " + str(error)
                     commands.log({"action": label, "text": message, "outcome": "failed: " + str(error)})
 
+        self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
         self.speak_reply(reply)
         return True
@@ -1241,6 +1256,153 @@ class JazAIWindow(QMainWindow):
         self.persona_name.setText(clean["name"])
         self.persona_status.setText("Saved. It applies to your next message.")
 
+    # ---- companion: a small device (or the simulator) as JazAI's face
+    def companion_ask_blocking(self, text):
+        """Called from the companion server's thread; the work itself runs on the window's thread."""
+        future = concurrent.futures.Future()
+        self.companion_request.emit(text, future)
+        return future.result(timeout=300)
+
+    def companion_ask(self, text, future):
+        if self.worker is not None and self.worker.isRunning():
+            future.set_result("I am busy with another request. Please ask again in a moment.")
+            return
+        self.silent_next_reply = True          # the device speaks the answer, not this computer
+        if self.try_command(text):
+            future.set_result(self.last_command_reply)
+            return
+        self.engine.reply_will_be_spoken = True
+        self.say("You (companion)", "#79b8ff", text)
+        self.chat_display.append("<i>JazAI is thinking...</i>")
+        self.send_button.setEnabled(False)
+        self.worker = ChatWorker(self.engine, text)
+
+        def done(answer):
+            self.show_answer(answer)
+            future.set_result(answer)
+
+        def failed(error):
+            self.silent_next_reply = False
+            self.show_error(error)
+            future.set_result("Sorry, something went wrong.")
+
+        self.worker.completed.connect(done)
+        self.worker.failed.connect(failed)
+        self.worker.start()
+
+    def start_companion_if_enabled(self):
+        settings = companion.load_settings()
+        if not settings["enabled"]:
+            return
+        self.stop_companion()
+        backend = companion.AppBackend(
+            self.companion_ask_blocking, lambda: self.engine.persona_settings["name"], voice_client
+        )
+        self.companion_server = companion.CompanionServer(backend, settings, self.companion_desk)
+        if self.companion_server.start():
+            host, port = self.companion_server.bound
+            where = "this computer" if host == "127.0.0.1" else "your network"
+            self.companion_status.setText("Companion link is on (%s, port %d)." % (where, port))
+        else:
+            self.companion_status.setText("Could not start the companion link: %s" % (self.companion_server.error or "unknown error"))
+            self.companion_server = None
+
+    def stop_companion(self):
+        if self.companion_server is not None:
+            self.companion_server.stop()
+            self.companion_server = None
+
+    def add_companion_controls(self, layout):
+        from PySide6.QtWidgets import QCheckBox
+
+        settings = companion.load_settings()
+        heading = QLabel("Companion")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        info = QLabel(
+            "A small device (an ESP32 board) or the simulator can be JazAI's face. The PC does the listening, "
+            "thinking and speaking. Off by default. See docs/companion.md."
+        )
+        info.setWordWrap(True)
+        self.companion_status = QLabel("Companion link is off.")
+        self.companion_status.setWordWrap(True)
+        self.companion_box = QCheckBox("Turn on the companion link")
+        self.companion_box.setChecked(settings["enabled"])
+        self.companion_network_box = QCheckBox("Allow devices on my network (needed for a real board)")
+        self.companion_network_box.setChecked(settings["network"])
+        self.companion_box.toggled.connect(self.companion_settings_changed)
+        self.companion_network_box.toggled.connect(self.companion_settings_changed)
+        self.companion_code_label = QLabel("To pair: start pairing on the device (or the simulator). It shows a 6-digit code. Type it here.")
+        self.companion_code_label.setWordWrap(True)
+        self.companion_code_input = QLineEdit()
+        self.companion_code_input.setPlaceholderText("6-digit code shown on the device")
+        self.companion_code_input.setMaxLength(6)
+        self.companion_code_input.returnPressed.connect(self.companion_pair)
+        pair = QPushButton("Pair")
+        pair.clicked.connect(self.companion_pair)
+        simulator = QPushButton("Open simulator")
+        simulator.clicked.connect(self.companion_open_simulator)
+        forget = QPushButton("Forget all paired devices")
+        forget.clicked.connect(self.companion_forget)
+        for widget in (heading, info, self.companion_box, self.companion_network_box, self.companion_status,
+                       self.companion_code_label, self.companion_code_input, pair, simulator, forget):
+            layout.addWidget(widget)
+
+    def companion_settings_changed(self, _checked=False):
+        settings = companion.load_settings()
+        settings["enabled"] = self.companion_box.isChecked()
+        settings["network"] = self.companion_network_box.isChecked()
+        companion.save_settings(settings)
+        self.stop_companion()
+        if settings["enabled"]:
+            self.start_companion_if_enabled()
+        else:
+            self.companion_status.setText("Companion link is off.")
+            self.companion_code_label.setText("")
+
+    def companion_ensure_on(self):
+        if self.companion_server is None:
+            self.companion_box.setChecked(True)      # starts it through companion_settings_changed
+        return self.companion_server is not None
+
+    def companion_pair(self):
+        code = self.companion_code_input.text().strip()
+        if not self.companion_ensure_on():
+            return
+        result = self.companion_server.submit_code(code)
+        status = result.get("status")
+        if status == "paired":
+            self.companion_code_label.setText("Paired with %s (%s). It is ready." % (result["device"], result["address"] or "this computer"))
+            self.companion_code_input.clear()
+        elif status == "waiting":
+            self.companion_code_label.setText("Code saved. Now start pairing on the device within 5 minutes; it should show the same code.")
+        elif status == "invalid":
+            self.companion_code_label.setText("That is not a 6-digit code. Type the digits shown on the device.")
+        else:
+            self.companion_code_label.setText("The companion link is not running.")
+
+    def companion_open_simulator(self):
+        if not self.companion_ensure_on():
+            return
+        script = str(Path(__file__).with_name("companion_sim.py"))
+        port = self.companion_server.bound[1]
+        try:
+            process = subprocess.Popen(
+                [sys.executable, script, "--url", "ws://127.0.0.1:%d/ws" % port],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            self.companion_processes.append(process)
+            self.companion_code_label.setText("The simulator is opening. If it shows a 6-digit code, type it above and press Pair.")
+        except OSError as error:
+            self.companion_status.setText("Could not open the simulator: %s" % error)
+
+    def companion_forget(self):
+        settings = companion.load_settings()
+        settings["devices"] = {}
+        companion.save_settings(settings)
+        if self.companion_server is not None:
+            self.companion_server.settings["devices"] = {}
+        self.companion_code_label.setText("All paired devices were forgotten.")
+
     def check_services(self):
         checks = [
             ("Ollama", OLLAMA_URL),
@@ -1259,6 +1421,11 @@ class JazAIWindow(QMainWindow):
 
         for voice_worker in list(self.voice_workers):
             voice_worker.wait(3000)
+
+        self.stop_companion()
+        for process in self.companion_processes:
+            if process.poll() is None:
+                process.terminate()
 
         try:
             self.engine.close()

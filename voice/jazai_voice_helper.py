@@ -16,6 +16,8 @@ Safety rules:
   * Nothing is recorded to disk.
 """
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -30,6 +32,7 @@ from pathlib import Path
 PORT = 3910
 MAX_RECORD_SECONDS = 30
 MAX_BODY_BYTES = 16 * 1024
+MAX_AUDIO_BODY_BYTES = 2_500_000    # 30 s of 16 kHz 16-bit sound as base64, for /transcribe
 MAX_TEXT_CHARS = 4000
 DEFAULT_VOICE = "bf_emma"
 RECORD_RATE = 16000
@@ -39,6 +42,35 @@ MODEL_FILES = {
     "kokoro-v1.0.onnx": ("beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a", 325505369),
     "voices-v1.0.bin": ("bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d", 28214398),
 }
+
+
+# ---------------------------------------------------------------- sound conversion
+def to_pcm16(samples):
+    """Float samples (-1..1) to little-endian 16-bit sound bytes."""
+    try:
+        import numpy
+        return (numpy.clip(numpy.asarray(samples, dtype="float32"), -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    except ImportError:
+        import array
+        out = array.array("h", (int(max(-1.0, min(1.0, float(s))) * 32767) for s in samples))
+        if sys.byteorder == "big":
+            out.byteswap()
+        return out.tobytes()
+
+
+def from_pcm16(data):
+    """Little-endian 16-bit sound bytes to float samples (-1..1)."""
+    data = bytes(data[: len(data) // 2 * 2])
+    try:
+        import numpy
+        return numpy.frombuffer(data, dtype="<i2").astype("float32") / 32768.0
+    except ImportError:
+        import array
+        out = array.array("h")
+        out.frombytes(data)
+        if sys.byteorder == "big":
+            out.byteswap()
+        return [s / 32768.0 for s in out]
 
 
 # ---------------------------------------------------------------- paths and token
@@ -160,6 +192,22 @@ class VoiceEngine:
             finally:
                 self.speaking = False
         return spoken
+
+    def synthesize(self, text):
+        """Make speech without playing it (for the companion device). Returns (rate, 16-bit sound) or None."""
+        text = clean_for_speech(text)[:MAX_TEXT_CHARS]
+        if not text:
+            return None
+        parts, rate = [], 24000
+        with self._speak_lock:
+            engine = self._tts_engine()
+            for chunk in split_sentences(text):
+                samples, rate = engine.create(chunk, self.voice)
+                parts.append(to_pcm16(samples))
+        return rate, b"".join(parts)
+
+    def transcribe_pcm16(self, data):
+        return self.transcribe(from_pcm16(data))
 
     def stop_speaking(self):
         self._stop.set()
@@ -308,7 +356,8 @@ def make_handler(engine, token, port):
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 length = -1
-            if length < 0 or length > MAX_BODY_BYTES:
+            limit = MAX_AUDIO_BODY_BYTES if self.path == "/transcribe" else MAX_BODY_BYTES
+            if length < 0 or length > limit:
                 self._send(413, {"error": "body too large"})
                 return
             try:
@@ -324,6 +373,25 @@ def make_handler(engine, token, port):
                         return
                     threading.Thread(target=self._speak_safely, args=(text,), daemon=True).start()
                     self._send(200, {"started": True})
+                elif self.path == "/transcribe":
+                    try:
+                        pcm = base64.b64decode(payload.get("pcm") or "", validate=True)
+                    except (binascii.Error, ValueError, TypeError):
+                        pcm = b""
+                    if not pcm:
+                        self._send(400, {"error": "pcm (base64 16-bit 16 kHz sound) is required"})
+                        return
+                    self._send(200, {"text": engine.transcribe_pcm16(pcm)})
+                elif self.path == "/synthesize":
+                    text = payload.get("text")
+                    if not isinstance(text, str) or not text.strip():
+                        self._send(400, {"error": "text is required"})
+                        return
+                    made = engine.synthesize(text)
+                    if made is None:
+                        self._send(200, {"rate": 24000, "pcm": ""})
+                    else:
+                        self._send(200, {"rate": made[0], "pcm": base64.b64encode(made[1]).decode("ascii")})
                 elif self.path == "/stop":
                     engine.stop_speaking()
                     self._send(200, {"stopped": True})

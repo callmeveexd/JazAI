@@ -7,6 +7,7 @@ fails quietly and JazAI keeps working as a text assistant.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -133,3 +134,17 @@ def start_listening() -> None:
 def stop_listening() -> str:
     # transcription of up to 30 s of audio on CPU can take a few seconds
     return _call("POST", "/record/stop", {}, timeout=60).get("text", "")
+
+
+def transcribe_pcm(pcm: bytes) -> str:
+    """Speech to text for sound that came from elsewhere (16 kHz, 16-bit, mono)."""
+    data = _call("POST", "/transcribe", {"pcm": base64.b64encode(pcm).decode("ascii")}, timeout=60)
+    return data.get("text", "")
+
+
+def synthesize(text: str):
+    """Text to speech without playing it. Returns (sample_rate, 16-bit sound bytes) or None."""
+    data = _call("POST", "/synthesize", {"text": text[:4000]}, timeout=120)
+    if not data.get("pcm"):
+        return None
+    return int(data.get("rate", 24000)), base64.b64decode(data["pcm"])
