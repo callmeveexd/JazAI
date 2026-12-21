@@ -583,7 +583,7 @@ def diagnostics(ctx):
              "Free disk: %.1f GB" % (shutil.disk_usage(p.local.anchor or str(p.local)).free / 1024 ** 3)]
     model_file = p.data / "config" / "model.json"
     lines.append("Model setting: %s" % (model_file.read_text(encoding="utf-8-sig").replace("\n", " ") if model_file.is_file() else "not set"))
-    pinned = [name for name in ("python", "ollama", "node") if ctx.lock[name].get("sha256")]
+    pinned = [name for name in ("app", "python", "ollama", "node") if ctx.lock[name].get("sha256")]
     lines.append("Pinned checksums: %s" % ", ".join(pinned))
     report = "\n".join(lines)
     ctx.log(report)
