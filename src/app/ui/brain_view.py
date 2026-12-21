@@ -514,6 +514,7 @@ class BrainPage(QWidget):
 
         self.view = BrainMapView(self)
         self.hidden_facts, self.fact_boxes = set(), {}
+        self.picker_collapsed = self.explore_collapsed = False
         self.view.selection_changed.connect(self._selection)
         self.view.path_changed.connect(self._path)
 
@@ -524,23 +525,32 @@ class BrainPage(QWidget):
         pl.setContentsMargins(12, 10, 12, 10)
         title = QLabel("Brains")
         title.setStyleSheet("font-weight: bold;")
-        pl.addWidget(title)
+        head_row = QHBoxLayout()
+        head_row.addWidget(title)
+        head_row.addStretch(1)
+        self.picker_toggle = self._minimize_button(self.toggle_picker)
+        head_row.addWidget(self.picker_toggle)
+        pl.addLayout(head_row)
+        self.picker_body = QWidget()
+        bl = QVBoxLayout(self.picker_body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.picker_body)
         self.boxes_layout = QVBoxLayout()
-        pl.addLayout(self.boxes_layout)
+        bl.addLayout(self.boxes_layout)
         self.time_box = QCheckBox("Show time links")
         self.time_box.toggled.connect(self.view.set_time_links)
-        pl.addWidget(self.time_box)
+        bl.addWidget(self.time_box)
         self.rotate_box = QCheckBox("Auto-rotate")
         self.rotate_box.setChecked(True)
         self.rotate_box.toggled.connect(self.view.set_auto_rotate)
-        pl.addWidget(self.rotate_box)
+        bl.addWidget(self.rotate_box)
         self.status = QLabel("")
         self.status.setStyleSheet("color: #8b93a7; font-size: 12px;")
         self.status.setWordWrap(True)
-        pl.addWidget(self.status)
+        bl.addWidget(self.status)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.reload)
-        pl.addWidget(refresh)
+        bl.addWidget(refresh)
         self.picker.setFixedWidth(250)
         self.build_explore()
 
@@ -552,7 +562,7 @@ class BrainPage(QWidget):
         head = QHBoxLayout()
         head.addWidget(QLabel("Chat"))
         head.addStretch()
-        self.hide_button = QPushButton("Hide")
+        self.hide_button = QPushButton("Minimize")
         self.hide_button.setStyleSheet("padding: 4px 10px;")
         self.hide_button.clicked.connect(self.toggle_chat)
         head.addWidget(self.hide_button)
@@ -587,7 +597,11 @@ class BrainPage(QWidget):
         picker_h = max(layout.sizeHint().height(), layout.minimumSize().height()) + 4
         self.picker.setGeometry(14, 14, 250, picker_h)
         top = 14 + picker_h + 10
-        self.explore.setGeometry(14, top, 250, max(240, self.height() - top - 14))
+        if self.explore_collapsed:
+            explore_h = self.explore.layout().sizeHint().height() + 4
+        else:
+            explore_h = max(240, self.height() - top - 14)
+        self.explore.setGeometry(14, top, 250, explore_h)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -597,7 +611,7 @@ class BrainPage(QWidget):
         self.chat_open = not self.chat_open
         for w in self.chat_body:
             w.setVisible(self.chat_open)
-        self.hide_button.setText("Hide" if self.chat_open else "Show chat")
+        self.hide_button.setText("Minimize" if self.chat_open else "Show chat")
         self.resizeEvent(None)
         self.view.update()
 
@@ -692,6 +706,14 @@ class BrainPage(QWidget):
         self.explore.setObjectName("panel")
         outer = QVBoxLayout(self.explore)
         outer.setContentsMargins(8, 6, 8, 8)
+        head_row = QHBoxLayout()
+        title = QLabel("Explore")
+        title.setStyleSheet("font-weight: bold;")
+        head_row.addWidget(title)
+        head_row.addStretch(1)
+        self.explore_toggle = self._minimize_button(self.toggle_explore)
+        head_row.addWidget(self.explore_toggle)
+        outer.addLayout(head_row)
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs)
 
@@ -705,7 +727,7 @@ class BrainPage(QWidget):
         self.search.returnPressed.connect(self._search_enter)
         self.search_info = QLabel("")
         self.search_info.setStyleSheet("color: #8b93a7; font-size: 12px;")
-        self.hub_list = QListWidget()
+        self.hub_list = self._list()
         self.hub_list.itemClicked.connect(self._item_clicked)
         fl.addWidget(self.search)
         fl.addWidget(self.search_info)
@@ -749,13 +771,42 @@ class BrainPage(QWidget):
         self.path_label = QLabel("")
         self.path_label.setWordWrap(True)
         self.path_label.setStyleSheet("color: #ffd166; font-size: 12px;")
-        self.neighbor_list = QListWidget()
+        self.neighbor_list = self._list()
         self.neighbor_list.itemClicked.connect(self._item_clicked)
         il.addWidget(self.inspector, 2)
         il.addWidget(self.path_label)
         il.addWidget(QLabel("Connected to"))
         il.addWidget(self.neighbor_list, 1)
         self.tabs.addTab(ins, "Inspect")
+
+    def _list(self):
+        widget = QListWidget()
+        widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        widget.setTextElideMode(Qt.ElideRight)
+        widget.setWordWrap(False)
+        return widget
+
+    def _minimize_button(self, slot):
+        button = QPushButton("\u2013")
+        button.setToolTip("Minimize or restore this panel")
+        button.setFixedSize(26, 22)
+        button.setStyleSheet("padding: 0; font-weight: bold;")
+        button.clicked.connect(slot)
+        return button
+
+    def toggle_picker(self):
+        self.picker_collapsed = not self.picker_collapsed
+        self.picker_body.setVisible(not self.picker_collapsed)
+        self.picker_toggle.setText("+" if self.picker_collapsed else "\u2013")
+        self.fit_picker()
+        QTimer.singleShot(0, self.fit_picker)
+
+    def toggle_explore(self):
+        self.explore_collapsed = not self.explore_collapsed
+        self.tabs.setVisible(not self.explore_collapsed)
+        self.explore_toggle.setText("+" if self.explore_collapsed else "\u2013")
+        self.fit_picker()
+        QTimer.singleShot(0, self.fit_picker)
 
     def _slider(self, name, layout):
         row = QHBoxLayout()
@@ -799,7 +850,8 @@ class BrainPage(QWidget):
     def refresh_hubs(self):
         self.hub_list.clear()
         for key, label, degree in self.view.hubs():
-            item = QListWidgetItem("%s  (%d)" % (label[:48], degree))
+            item = QListWidgetItem("%d  \u00b7  %s" % (degree, label))
+            item.setToolTip(label)
             item.setData(Qt.UserRole, key)
             self.hub_list.addItem(item)
 
@@ -853,7 +905,8 @@ class BrainPage(QWidget):
         parts.append("<p style='color:#8b93a7'>" + "<br>".join(facts) + "</p>")
         self.inspector.setHtml("".join(parts))
         for other in self.view.visible_neighbors(key):
-            item = QListWidgetItem(self.view.by_key[other]["label"][:52])
+            item = QListWidgetItem(self.view.by_key[other]["label"])
+            item.setToolTip(self.view.by_key[other]["label"])
             item.setData(Qt.UserRole, other)
             self.neighbor_list.addItem(item)
         self.tabs.setCurrentIndex(2)
