@@ -450,6 +450,11 @@ class JazAIWindow(QMainWindow):
         self.reminder_timer = QTimer(self)
         self.reminder_timer.setInterval(15000)
         self.reminder_timer.timeout.connect(self.check_reminders)
+        self.calendar_syncing = False
+        self.calendar_timer = QTimer(self)
+        self.calendar_timer.timeout.connect(self.calendar_sync_if_due)
+        self.calendar_timer.start(10 * 60 * 1000)
+        QTimer.singleShot(8000, self.calendar_sync_if_due)
         self.reminder_timer.start()
         QTimer.singleShot(4000, self.check_reminders)
 
@@ -1228,7 +1233,7 @@ class JazAIWindow(QMainWindow):
     def handle_calendar(self, message, question):
         self.say("You", "#79b8ff", message)
         try:
-            reply = agenda.respond(question, datetime.now(), agenda.load_file())
+            reply = agenda.respond(question, datetime.now(), agenda.load_sources())
             outcome = "ran"
         except Exception as error:
             reply = "I could not read your calendar: " + str(error)
@@ -1540,41 +1545,94 @@ class JazAIWindow(QMainWindow):
         heading = QLabel("Calendar")
         heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
         info = QLabel(
-            "Choose a calendar file (.ics) exported from Google Calendar, Outlook, Apple Calendar or Thunderbird, "
-            "then ask JazAI \"what's on my calendar today?\". The file is only read on this computer, never uploaded. "
-            "Export it again to see newer events. See docs/calendar.md."
+            "Add your Google, Outlook or Apple calendar with its private calendar link, or a calendar file (.ics). "
+            "Online calendars refresh every 30 minutes. JazAI only reads them (it cannot change your events) and "
+            "needs no sign-in. A calendar link works like a password: anyone who has it can see that calendar, so "
+            "do not share it. See docs/calendar.md for where to find it."
         )
         info.setWordWrap(True)
         self.calendar_status = QLabel("")
         self.calendar_status.setWordWrap(True)
-        choose = QPushButton("Choose calendar file...")
-        choose.clicked.connect(self.calendar_choose)
-        stop = QPushButton("Stop using the calendar")
-        stop.clicked.connect(self.calendar_forget)
-        for widget in (heading, info, self.calendar_status, choose, stop):
+        add_link = QPushButton("Add online calendar link...")
+        add_link.clicked.connect(self.calendar_add_link)
+        add_file = QPushButton("Add calendar file...")
+        add_file.clicked.connect(self.calendar_add_file)
+        sync = QPushButton("Sync now")
+        sync.clicked.connect(lambda: self.calendar_sync(force=True))
+        remove = QPushButton("Remove a calendar...")
+        remove.clicked.connect(self.calendar_remove)
+        for widget in (heading, info, self.calendar_status, add_link, add_file, sync, remove):
             layout.addWidget(widget)
         self.calendar_refresh_status()
 
-    def calendar_refresh_status(self):
-        path = agenda.load_file()
-        self.calendar_status.setText("Calendar file: " + path if path else "No calendar chosen.")
+    def calendar_refresh_status(self, note=""):
+        sources = agenda.load_sources()
+        lines = [agenda.source_status(source) for source in sources] or ["No calendar added yet."]
+        self.calendar_status.setText("\n".join(lines) + ("\n" + note if note else ""))
 
-    def calendar_choose(self):
+    def calendar_add_link(self):
+        text, ok = QInputDialog.getText(
+            self, "Online calendar",
+            "Paste the calendar link (starts with https:// or webcal://).\nIt is hidden while you type because it works like a password.",
+            QLineEdit.EchoMode.Password,
+        )
+        if not ok or not text.strip():
+            return
+        name, ok = QInputDialog.getText(self, "Online calendar", "A name for it (for example: Work, Family):")
+        try:
+            agenda.add_link(text, name.strip() if ok else "")
+        except ValueError as error:
+            QMessageBox.warning(self, "Calendar", str(error))
+            return
+        self.calendar_sync(force=True)
+
+    def calendar_add_file(self):
         path, _filter = QFileDialog.getOpenFileName(self, "Choose a calendar file", "", "Calendar files (*.ics)")
         if not path:
             return
         try:
             count = len(agenda.load_events(path))
+            agenda.add_file(path)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Calendar", "That file could not be read: " + str(error))
+            QMessageBox.warning(self, "Calendar", "That file could not be added: " + str(error))
             return
-        agenda.save_file(path)
-        self.calendar_refresh_status()
-        self.calendar_status.setText(self.calendar_status.text() + "  (%d events)" % count)
+        self.calendar_refresh_status("Added the file (%d events)." % count)
 
-    def calendar_forget(self):
-        agenda.save_file("")
-        self.calendar_refresh_status()
+    def calendar_remove(self):
+        sources = agenda.load_sources()
+        if not sources:
+            return
+        names = [source.name + " (" + source.kind + ")" for source in sources]
+        choice, ok = QInputDialog.getItem(self, "Remove a calendar", "Which calendar should JazAI stop using?", names, 0, False)
+        if ok and choice in names:
+            agenda.remove_source(sources[names.index(choice)].id)
+            self.calendar_refresh_status("Removed. The calendar itself was not touched.")
+
+    def calendar_sync_if_due(self):
+        if agenda.sync_due():
+            self.calendar_sync()
+
+    def calendar_sync(self, force=False):
+        if self.calendar_syncing or not any(s.kind == "url" for s in agenda.load_sources()):
+            if force:
+                self.calendar_refresh_status()
+            return
+        self.calendar_syncing = True
+        if force and hasattr(self, "calendar_status"):
+            self.calendar_status.setText(self.calendar_status.text() + "\nSyncing...")
+
+        def work(_progress):
+            return agenda.sync_all()
+
+        def done(_results):
+            self.calendar_syncing = False
+            self.calendar_refresh_status()
+
+        def failed(error):
+            self.calendar_syncing = False
+            self.calendar_refresh_status("Sync problem: " + str(error))
+
+        self.run_voice_task(work, done, failed)
 
     def companion_settings_changed(self, _checked=False):
         settings = companion.load_settings()

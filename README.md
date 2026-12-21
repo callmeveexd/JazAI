@@ -48,7 +48,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 **Get things done**
 - **Safe commands** (typed or spoken): open apps, folders and websites from a list you control, time and date, timers, volume and media keys. Each new action asks first and everything is logged ([docs/commands.md](docs/commands.md)).
 - **Reminders**: "remind me to call Sam tomorrow at 3". Alerts are shown and spoken; ask for your list or cancel one by voice or text ([docs/reminders.md](docs/reminders.md)).
-- **Calendar**: choose a calendar file (.ics) exported from your calendar app, then ask "what's on my calendar today?" or "what's my next meeting?". Read on your computer only, no account needed ([docs/calendar.md](docs/calendar.md)).
+- **Calendar**: add your Google, Outlook or Apple calendar with its private calendar link (or an exported `.ics` file), then ask "what's on my calendar today?" or "what's my next meeting?". Online calendars refresh every 30 minutes; it is read-only and needs no sign-in ([docs/calendar.md](docs/calendar.md)).
 - **Website teardown**: "how is example.com built?" reads one public page (never runs its scripts) and reports the framework, hosting, tracking and more. It asks before each new site ([docs/teardown.md](docs/teardown.md)).
 
 **Connect a device**
