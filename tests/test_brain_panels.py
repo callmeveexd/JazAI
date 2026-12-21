@@ -48,11 +48,11 @@ class PanelTests(unittest.TestCase):
         self.assertFalse(page.picker_body.isVisible())
         self.assertLess(page.picker.height(), full_height)
         self.assertLess(page.explore.y(), explore_top)
-        self.assertEqual(page.picker_toggle.text(), "+")
+        self.assertTrue(page.picker_toggle.collapsed)
         page.toggle_picker()
         self.assertTrue(page.picker_body.isVisible())
         self.assertEqual(page.picker.height(), full_height)
-        self.assertEqual(page.picker_toggle.text(), "\u2013")
+        self.assertFalse(page.picker_toggle.collapsed)
 
     def test_minimizing_the_explore_panel_shrinks_it_to_its_title(self):
         page = self.page()

@@ -17,6 +17,31 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit
 from app.core import brain_graph
 
 
+class MinimizeButton(QPushButton):
+    """Small square button whose minus or plus is drawn in the exact middle (a text glyph sits off-centre)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.collapsed = False
+        self.setFixedSize(26, 22)
+        self.setToolTip("Minimize or restore this panel")
+
+    def set_collapsed(self, collapsed):
+        self.collapsed = bool(collapsed)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setPen(QPen(QColor("#e8eaf0"), 2))
+        cx, cy = self.width() // 2, self.height() // 2
+        p.drawLine(cx - 5, cy, cx + 5, cy)
+        if self.collapsed:
+            p.drawLine(cx, cy - 5, cx, cy + 5)
+        p.end()
+
+
 def _color(value, fallback="#42a5f5", alpha=255):
     c = QColor(value) if value else QColor(fallback)
     if not c.isValid():
@@ -787,24 +812,21 @@ class BrainPage(QWidget):
         return widget
 
     def _minimize_button(self, slot):
-        button = QPushButton("\u2013")
-        button.setToolTip("Minimize or restore this panel")
-        button.setFixedSize(26, 22)
-        button.setStyleSheet("padding: 0; font-weight: bold;")
+        button = MinimizeButton()
         button.clicked.connect(slot)
         return button
 
     def toggle_picker(self):
         self.picker_collapsed = not self.picker_collapsed
         self.picker_body.setVisible(not self.picker_collapsed)
-        self.picker_toggle.setText("+" if self.picker_collapsed else "\u2013")
+        self.picker_toggle.set_collapsed(self.picker_collapsed)
         self.fit_picker()
         QTimer.singleShot(0, self.fit_picker)
 
     def toggle_explore(self):
         self.explore_collapsed = not self.explore_collapsed
         self.tabs.setVisible(not self.explore_collapsed)
-        self.explore_toggle.setText("+" if self.explore_collapsed else "\u2013")
+        self.explore_toggle.set_collapsed(self.explore_collapsed)
         self.fit_picker()
         QTimer.singleShot(0, self.fit_picker)
 
