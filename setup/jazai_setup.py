@@ -14,6 +14,7 @@ Options: --yes  --dry-run  --offline-dir DIR  --with-node  --remove-data  --file
 import argparse
 import hashlib
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -57,13 +58,14 @@ class Paths:
 
 
 class Context:
-    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False):
+    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False, no_voice=False):
         self.paths = Paths()
         self.yes = yes
         self.dry_run = dry_run
         self.offline_dir = Path(offline_dir) if offline_dir else None
         self.with_node = with_node
         self.remove_data = remove_data
+        self.no_voice = no_voice
         self.lock = load_lock()
         self._log_file = None
 
@@ -210,7 +212,7 @@ def safe_extract(archive, destination):
 
 # ---------------------------------------------------------------- install steps
 def step_system(ctx):
-    ctx.log("[1/8] Checking this computer")
+    ctx.log("[1/9] Checking this computer")
     if os.name == "nt":
         import platform
         if platform.machine().lower() not in ("amd64", "x86_64"):
@@ -224,7 +226,7 @@ def step_system(ctx):
 
 
 def step_ollama(ctx):
-    ctx.log("[2/8] Ollama")
+    ctx.log("[2/9] Ollama")
     existing = find_ollama(ctx)
     if existing:
         ctx.log("  Found existing Ollama: %s (left as is)" % existing)
@@ -238,24 +240,71 @@ def step_ollama(ctx):
         raise SetupError("Ollama installed but was not found afterwards.")
 
 
+RELEASE_PREFIX = "https://github.com/%s/releases/download/"
+
+
+def release_entry_from_json(data, repo):
+    """Turn GitHub's 'latest release' JSON into a lock-style entry, or None if it is not usable."""
+    if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
+        return None
+    match = re.fullmatch(r"v?(\d{1,4}\.\d{1,4}\.\d{1,4})", str(data.get("tag_name") or ""))
+    if not match:
+        return None
+    version = match.group(1)
+    names = {"JazAI-%s.zip" % version: None, "JazAI-%s.zip.sha256" % version: None}
+    for asset in data.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") in names:
+            url = asset.get("browser_download_url") or ""
+            if url.startswith(RELEASE_PREFIX % repo):
+                names[asset["name"]] = url
+    if not all(names.values()):
+        return None
+    return {"version": version, "file": "JazAI-%s.zip" % version,
+            "url": names["JazAI-%s.zip" % version], "sha_url": names["JazAI-%s.zip.sha256" % version]}
+
+
+def latest_release_entry(ctx):
+    """Newest published release with its published checksum, or None if it cannot be found."""
+    repo = ctx.lock["app"]["repo"]
+    try:
+        request = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % repo,
+                                         headers={"Accept": "application/vnd.github+json", "User-Agent": "JazAI-setup"})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            entry = release_entry_from_json(json.loads(response.read().decode("utf-8")), repo)
+        if not entry:
+            return None
+        with urllib.request.urlopen(urllib.request.Request(entry["sha_url"], headers={"User-Agent": "JazAI-setup"}), timeout=15) as response:
+            found = re.match(r"\s*([0-9a-fA-F]{64})\b", response.read(4096).decode("utf-8", "replace"))
+        if not found:
+            return None
+        entry["sha256"] = found.group(1).lower()
+        return entry
+    except Exception as error:
+        ctx.log("  Could not look up the newest release (%s)." % error)
+        return None
+
+
 def step_app(ctx):
-    ctx.log("[3/8] JazAI application files")
-    app = ctx.lock["app"]
-    url = "https://github.com/%s/archive/%s.zip" % (app["repo"], app["ref"])
-    if (ctx.paths.app / "src" / "app" / "ui" / "chat_app.py").is_file() and not getattr(ctx, "refresh_app", False):
+    ctx.log("[3/9] JazAI application files")
+    entry = ctx.lock["app"]
+    present = (ctx.paths.app / "src" / "app" / "ui" / "chat_app.py").is_file()
+    if present and not getattr(ctx, "refresh_app", False):
         ctx.log("  Already installed at %s" % ctx.paths.app)
         return
-    if not ctx.ask("Download JazAI (%s @ %s) from GitHub?" % (app["repo"], app["ref"])):
+    if getattr(ctx, "refresh_app", False):
+        newest = latest_release_entry(ctx)
+        if newest:
+            entry = newest
+        else:
+            ctx.log("  Using the version this setup was built for (%s)." % entry["version"])
+    if not ctx.ask("Download JazAI %s from GitHub?" % entry["version"]):
         raise SetupError("The application files are required.")
     if ctx.dry_run:
-        ctx.log("[dry run] would download %s" % url)
+        ctx.log("[dry run] would download %s and check its SHA-256" % entry["url"])
         return
+    archive = fetch(ctx, entry)
     work = Path(tempfile.mkdtemp(prefix="jazai-app-"))
     try:
-        archive = work / "app.zip"
-        ctx.log("Downloading %s ..." % url)
-        with urllib.request.urlopen(url, timeout=60) as response, open(archive, "wb") as out:
-            shutil.copyfileobj(response, out)
         install_app_from_zip(ctx, archive, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -286,7 +335,7 @@ def install_app_from_zip(ctx, archive, work):
 
 
 def step_venv(ctx):
-    ctx.log("[4/8] Python packages")
+    ctx.log("[4/9] Python packages")
     if not ctx.paths.venv_python.is_file():
         run(ctx, [sys.executable, "-m", "venv", str(ctx.paths.venv)])
     requirements = ctx.paths.app / "requirements.txt"
@@ -324,7 +373,7 @@ def recommended_model(ctx):
 
 
 def step_model(ctx):
-    ctx.log("[5/8] AI model")
+    ctx.log("[5/9] AI model")
     tag, gb = recommended_model(ctx)
     default = ctx.lock["model"]["default"]
     note = " (about %.1f GB)" % gb if gb else ""
@@ -350,7 +399,7 @@ def step_model(ctx):
 
 
 def step_node(ctx):
-    ctx.log("[6/8] Node.js (optional, for the Brain Dashboard)")
+    ctx.log("[6/9] Node.js (optional, for the Brain Dashboard)")
     if shutil.which("npx"):
         ctx.log("  Node.js already installed.")
         return
@@ -369,8 +418,71 @@ def desktop_folder():
     return Path(out.stdout.strip())
 
 
+def find_voice_python(ctx):
+    """Python 3.13 or 3.12 for the voice environment (the speech library does not support 3.14 yet)."""
+    for version in ("3.13", "3.12"):
+        try:
+            out = subprocess.run(["py", "-" + version, "-c", "import sys;print(sys.executable)"],
+                                 capture_output=True, text=True, timeout=30)
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    for version in ("313", "312"):
+        candidate = ctx.paths.local / "Programs" / "Python" / ("Python" + version) / "python.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def voice_ready(ctx):
+    models = ctx.paths.data / "voice" / "models"
+    python = ctx.paths.data / "voice" / "venv" / "Scripts" / "python.exe"
+    return python.is_file() and (models / "kokoro-v1.0.onnx").is_file() and (models / "voices-v1.0.bin").is_file()
+
+
+def step_voice(ctx):
+    ctx.log("[7/9] Voice (optional: talk to JazAI and hear it answer, all on this computer)")
+    if ctx.no_voice:
+        ctx.log("  Skipped (--no-voice).")
+        return
+    if voice_ready(ctx):
+        ctx.log("  Already set up.")
+        return
+    helper = ctx.paths.app / "voice" / "jazai_voice_helper.py"
+    requirements = ctx.paths.app / "voice" / "requirements.txt"
+    if not ctx.dry_run and not (helper.is_file() and requirements.is_file()):
+        ctx.log("  This version of JazAI has no voice files. Skipped.")
+        return
+    if not ctx.ask("Add voice? It downloads speech packages and models (about 1 GB) and a second Python (3.13) if needed."):
+        ctx.log("  Skipped. You can add voice later with Repair.")
+        return
+    try:
+        python = find_voice_python(ctx)
+        if not python:
+            if not shutil.which("winget"):
+                raise SetupError("Python 3.13 is needed for voice and winget is not available to install it.")
+            if not ctx.ask("Install Python 3.13 with winget (from the Microsoft Store catalog) for voice?"):
+                raise SetupError("Python 3.13 was not installed.")
+            run(ctx, ["winget", "install", "--id", "Python.Python.3.13", "-e", "--silent",
+                      "--accept-package-agreements", "--accept-source-agreements"])
+            python = find_voice_python(ctx)
+            if not python and not ctx.dry_run:
+                raise SetupError("Python 3.13 was installed but could not be found. Open a new window and run Repair.")
+            python = python or "python"
+        venv = ctx.paths.data / "voice" / "venv"
+        venv_python = venv / "Scripts" / "python.exe"
+        if not venv_python.is_file():
+            run(ctx, [python, "-m", "venv", str(venv)])
+        run(ctx, [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)])
+        run(ctx, [str(venv_python), str(helper), "--setup"])
+    except SetupError as error:
+        ctx.log("  Voice was not set up: %s" % error)
+        ctx.log("  JazAI works without it. Run Repair later to try again.")
+
+
 def step_shortcut(ctx):
-    ctx.log("[7/8] Desktop shortcut")
+    ctx.log("[8/9] Desktop shortcut")
     if os.name != "nt" or ctx.dry_run:
         ctx.log("  [skipped: not on Windows or dry run]")
         return
@@ -389,8 +501,10 @@ def install_setup_tools(ctx):
     """Keep a copy of this Install Manager so Repair, Update and Backup work after install."""
     tools = ctx.paths.root / "setup"
     tools.mkdir(parents=True, exist_ok=True)
+    origin = ctx.paths.app / "setup"
+    origin = origin if (origin / "jazai_setup.py").is_file() else HERE
     for name in ("jazai_setup.py", "jazai_setup_gui.py", "components.lock.json"):
-        source = HERE / name
+        source = origin / name
         if source.is_file() and source.resolve() != (tools / name).resolve():
             shutil.copy2(source, tools / name)
     if os.name != "nt":
@@ -407,7 +521,7 @@ def install_setup_tools(ctx):
 
 
 def step_verify(ctx):
-    ctx.log("[8/8] Checking everything")
+    ctx.log("[9/9] Checking everything")
     problems = []
     if ctx.dry_run:
         ctx.log("  [dry run]")
@@ -419,13 +533,14 @@ def step_verify(ctx):
         problems.append("JazAI's Python packages do not import")
     if not find_ollama(ctx):
         problems.append("Ollama was not found")
+    ctx.log("  Voice: %s" % ("ready" if voice_ready(ctx) else "not set up (optional)"))
     if problems:
         raise SetupError("Setup finished with problems:\n  - " + "\n  - ".join(problems) + "\nTry 'repair'.")
     ctx.log("  All checks passed.")
 
 
 def install(ctx):
-    for step in (step_system, step_ollama, step_app, step_venv, step_model, step_node, step_shortcut, step_verify):
+    for step in (step_system, step_ollama, step_app, step_venv, step_model, step_node, step_voice, step_shortcut, step_verify):
         step(ctx)
     if ctx.dry_run:
         ctx.log("\nDry run finished. Nothing was changed.")
@@ -463,6 +578,8 @@ def diagnostics(ctx):
              "Ollama running: %s" % url_ok(OLLAMA_URL),
              "Hindsight running: %s" % url_ok(HINDSIGHT_URL),
              "Node.js (npx): %s" % bool(shutil.which("npx")),
+             "App version: %s" % ((p.app / "VERSION").read_text(encoding="utf-8-sig").strip() if (p.app / "VERSION").is_file() else "unknown"),
+             "Voice ready: %s" % voice_ready(ctx),
              "Free disk: %.1f GB" % (shutil.disk_usage(p.local.anchor or str(p.local)).free / 1024 ** 3)]
     model_file = p.data / "config" / "model.json"
     lines.append("Model setting: %s" % (model_file.read_text(encoding="utf-8-sig").replace("\n", " ") if model_file.is_file() else "not set"))
@@ -573,10 +690,11 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--offline-dir")
     parser.add_argument("--with-node", action="store_true")
+    parser.add_argument("--no-voice", action="store_true")
     parser.add_argument("--remove-data", action="store_true")
     parser.add_argument("--file")
     args = parser.parse_args(argv)
-    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data)
+    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data, args.no_voice)
     try:
         if args.action == "menu":
             menu(ctx)
