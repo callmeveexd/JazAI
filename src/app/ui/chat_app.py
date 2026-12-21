@@ -770,7 +770,13 @@ class JazAIWindow(QMainWindow):
         self.add_update_controls(layout)
         layout.addStretch()
 
-        self.pages.addWidget(page)
+        from PySide6.QtWidgets import QScrollArea
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(page)
+        self.pages.addWidget(scroll)
 
     def update_observation_button(self):
         if self.observation_enabled:
