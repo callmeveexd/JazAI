@@ -37,6 +37,7 @@ from app.core import voice_client
 from app.core import commands
 from app.core import updater
 from app.core import persona
+from app.ui.brain_view import BrainPage
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -272,8 +273,8 @@ def start_required_services():
             break
         time.sleep(1)
 
-    # The Brain Dashboard needs Node.js. Start it if Node is installed.
-    if online(HINDSIGHT_HEALTH_URL) and not online(DASHBOARD_URL):
+    # The old Node-based Brain Dashboard only starts when JAZAI_DASHBOARD=1 (the Brain page no longer needs it).
+    if os.environ.get("JAZAI_DASHBOARD") == "1" and online(HINDSIGHT_HEALTH_URL) and not online(DASHBOARD_URL):
         npx = find_npx()
 
         if npx:
@@ -388,7 +389,7 @@ class JazAIWindow(QMainWindow):
 
         for name, index in [
             ("Chat", 0),
-            ("Brain Viewer", 1),
+            ("Brain", 1),
             ("System Monitor", 2),
             ("Settings", 3), ("Knowledge Library", 4)
         ]:
@@ -489,33 +490,23 @@ class JazAIWindow(QMainWindow):
         self.pages.addWidget(page)
 
     def create_brain_page(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
+        # Memory map drawn by JazAI itself from Hindsight, with the chat laid over it.
+        self.brain_page = BrainPage(
+            self.engine.bank_id,
+            HINDSIGHT_URL,
+            self.chat_display.document(),
+            self.brain_submit,
+            self.run_voice_task,
+        )
+        self.pages.addWidget(self.brain_page)
 
-        title = QLabel("JazAI Brain")
-        title.setStyleSheet("font-size: 24px; font-weight: bold;")
-        layout.addWidget(title)
+    def brain_submit(self, text):
+        self.chat_input.setText(text)
+        self.send_message()
 
-        if online(DASHBOARD_URL):
-            try:
-                from PySide6.QtWebEngineWidgets import QWebEngineView
-
-                browser = QWebEngineView()
-                browser.setUrl(QUrl(DASHBOARD_URL))
-                layout.addWidget(browser)
-            except ImportError:
-                layout.addWidget(QLabel(
-                    "The optional Brain Dashboard is available, "
-                    "but the Qt WebEngine component is not installed."
-                ))
-        else:
-            layout.addWidget(QLabel(
-                "The Brain Dashboard is not running. It needs Node.js "
-                "(nodejs.org); once Node.js is installed, JazAI starts it "
-                "automatically. Chat and memory work without it."
-            ))
-
-        self.pages.addWidget(page)
+    def refresh_brain_soon(self):
+        if self.pages.currentIndex() == 1:
+            QTimer.singleShot(6000, self.brain_page.reload)
 
     def create_monitor_page(self):
         page = QWidget()
@@ -527,7 +518,7 @@ class JazAIWindow(QMainWindow):
         self.service_labels = [
             QLabel("Ollama: Checking"),
             QLabel("Hindsight: Checking"),
-            QLabel("Brain Dashboard: Checking")
+            QLabel("Brain Dashboard (optional): Checking")
         ]
 
         refresh = QPushButton("Check Services")
@@ -888,6 +879,7 @@ class JazAIWindow(QMainWindow):
         self.send_button.setEnabled(True)
         self.chat_input.setFocus()
         self.speak_reply(answer)
+        self.refresh_brain_soon()
 
     def show_error(self, error):
         self.remove_thinking_message()
@@ -1253,7 +1245,7 @@ class JazAIWindow(QMainWindow):
         checks = [
             ("Ollama", OLLAMA_URL),
             ("Hindsight", HINDSIGHT_HEALTH_URL),
-            ("Brain Dashboard", DASHBOARD_URL)
+            ("Brain Dashboard (optional)", DASHBOARD_URL)
         ]
 
         for label, (name, url) in zip(self.service_labels, checks):

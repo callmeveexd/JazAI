@@ -58,7 +58,7 @@ class Paths:
 
 
 class Context:
-    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False, no_voice=False):
+    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False, no_voice=False, model=None):
         self.paths = Paths()
         self.yes = yes
         self.dry_run = dry_run
@@ -66,6 +66,9 @@ class Context:
         self.with_node = with_node
         self.remove_data = remove_data
         self.no_voice = no_voice
+        if model is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
+            raise SetupError("That is not a valid model name: %s" % model)
+        self.model = model
         self.lock = load_lock()
         self._log_file = None
 
@@ -372,15 +375,29 @@ def recommended_model(ctx):
     return default, None
 
 
+def saved_model_tag():
+    """The model already chosen in JazAI (config\\model.json), if there is a valid one."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    try:
+        data = json.loads((Path(base) / "JazAI" / "config" / "model.json").read_text(encoding="utf-8-sig"))
+        tag = data.get("model")
+        if isinstance(tag, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", tag):
+            return tag
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def step_model(ctx):
     ctx.log("[5/9] AI model")
-    tag, gb = recommended_model(ctx)
     default = ctx.lock["model"]["default"]
-    note = " (about %.1f GB)" % gb if gb else ""
-    if tag != default:
-        ctx.log("  This computer can run %s, which is larger than the default %s." % (tag, default))
-        if not ctx.ask("Use %s%s?" % (tag, note)):
-            tag, note = default, ""
+    tag = ctx.model or saved_model_tag() or default
+    if ctx.model:
+        ctx.log("  Using %s (from --model)." % tag)
+    elif tag != default:
+        ctx.log("  Keeping the model you chose: %s." % tag)
+    else:
+        ctx.log("  Using %s, which runs well on most computers. A larger model can be picked later in Settings > Model." % tag)
     ensure_ollama_running(ctx)
     installed = set()
     if not ctx.dry_run:
@@ -390,7 +407,7 @@ def step_model(ctx):
         except Exception:
             pass
     if tag not in installed:
-        if not ctx.ask("Download model %s%s?" % (tag, note)):
+        if not ctx.ask("Download model %s?" % tag):
             raise SetupError("A model is required.")
         run(ctx, [find_ollama(ctx) or "ollama", "pull", tag])
     if not ctx.dry_run:
@@ -399,12 +416,12 @@ def step_model(ctx):
 
 
 def step_node(ctx):
-    ctx.log("[6/9] Node.js (optional, for the Brain Dashboard)")
+    ctx.log("[6/9] Node.js (not needed: the Brain page is built in)")
+    if not ctx.with_node:
+        ctx.log("  Skipped. Use --with-node only if you want the old web Brain Dashboard.")
+        return
     if shutil.which("npx"):
         ctx.log("  Node.js already installed.")
-        return
-    if not (ctx.with_node or ctx.ask("Install Node.js %s so the Brain Dashboard works?" % ctx.lock["node"]["version"], default=False)):
-        ctx.log("  Skipped. Chat and memory work without it.")
         return
     installer = fetch(ctx, ctx.lock["node"])
     run(ctx, ["msiexec", "/i", str(installer), "/passive"])
@@ -691,10 +708,11 @@ def main(argv=None):
     parser.add_argument("--offline-dir")
     parser.add_argument("--with-node", action="store_true")
     parser.add_argument("--no-voice", action="store_true")
+    parser.add_argument("--model", help="AI model to use instead of the default (for example qwen3.5:4b)")
     parser.add_argument("--remove-data", action="store_true")
     parser.add_argument("--file")
     args = parser.parse_args(argv)
-    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data, args.no_voice)
+    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data, args.no_voice, args.model)
     try:
         if args.action == "menu":
             menu(ctx)
