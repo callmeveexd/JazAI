@@ -33,6 +33,7 @@ sys.path.insert(0, str(WORKSPACE))
 
 from app.core.engine import JazAIEngine
 from app.core.model_settings import load_model
+from app.core import voice_client
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -196,7 +197,7 @@ def stop_started_services():
     """Stop Hindsight only if this app started it. A Hindsight that was already
     running when JazAI opened is left alone."""
     stopped_memory = False
-    for name in ("dashboard", "hindsight"):
+    for name in ("voice", "dashboard", "hindsight"):
         process = STARTED_SERVICES.pop(name, None)
         if process is None or process.poll() is not None:
             continue
@@ -410,6 +411,7 @@ class JazAIWindow(QMainWindow):
 
         self.change_page(0)
         self.update_observation_button()
+        self.start_voice_in_background()
 
     def create_chat_page(self):
         page = QWidget()
@@ -442,8 +444,22 @@ class JazAIWindow(QMainWindow):
         self.send_button = QPushButton("Send")
         self.send_button.clicked.connect(self.send_message)
 
+        self.voice_workers = []
+        self.voice_ready = False
+        self.voice_listening = False
+        self.voice_begin_worker = None
+
+        self.talk_button = QPushButton("Hold to talk")
+        self.talk_button.pressed.connect(self.begin_listening)
+        self.talk_button.released.connect(self.finish_listening)
+
+        self.stop_voice_button = QPushButton("Stop voice")
+        self.stop_voice_button.clicked.connect(self.stop_voice)
+
         input_row.addWidget(self.chat_input, 5)
         input_row.addWidget(self.send_button, 1)
+        input_row.addWidget(self.talk_button, 1)
+        input_row.addWidget(self.stop_voice_button, 1)
 
         layout.addWidget(title)
         layout.addWidget(self.observation_button)
@@ -719,7 +735,7 @@ class JazAIWindow(QMainWindow):
 
         info = QLabel(
             "Memory: Hindsight\n"
-            "Voice: Disabled for now\n"
+            "Voice: push-to-talk (needs the voice add-on)\n"
             "Ollama: localhost:11434\n"
             "Hindsight: localhost:8888"
         )
@@ -730,6 +746,7 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(info)
         layout.addWidget(self.settings_observation_status)
         self.add_model_controls(layout)
+        self.add_voice_controls(layout)
         layout.addStretch()
 
         self.pages.addWidget(page)
@@ -834,6 +851,7 @@ class JazAIWindow(QMainWindow):
 
         self.send_button.setEnabled(True)
         self.chat_input.setFocus()
+        self.speak_reply(answer)
 
     def show_error(self, error):
         self.remove_thinking_message()
@@ -851,6 +869,112 @@ class JazAIWindow(QMainWindow):
 
         self.send_button.setEnabled(True)
 
+    # ---- voice: push-to-talk and spoken replies ----
+    def run_voice_task(self, function, on_done=None, on_fail=None):
+        worker = FunctionWorker(function)
+        self.voice_workers.append(worker)
+        if on_done:
+            worker.finished_ok.connect(on_done)
+        if on_fail:
+            worker.failed.connect(on_fail)
+        worker.finished.connect(
+            lambda w=worker: self.voice_workers.remove(w) if w in self.voice_workers else None
+        )
+        worker.start()
+        return worker
+
+    def start_voice_in_background(self):
+        if not voice_client.installed():
+            self.talk_button.setEnabled(False)
+            self.talk_button.setText("Voice not set up")
+            self.talk_button.setToolTip("Run the voice setup to add speaking and hearing. See docs/voice.md.")
+            self.stop_voice_button.setEnabled(False)
+            return
+
+        self.talk_button.setEnabled(False)
+        self.talk_button.setText("Voice loading...")
+
+        def start(_progress):
+            return voice_client.start_helper(
+                lambda process: STARTED_SERVICES.__setitem__("voice", process)
+            )
+
+        self.run_voice_task(start, self.voice_started)
+
+    def voice_started(self, ok):
+        self.voice_ready = bool(ok)
+        self.talk_button.setEnabled(self.voice_ready)
+        self.talk_button.setText("Hold to talk" if self.voice_ready else "Voice unavailable")
+
+    def begin_listening(self):
+        if not self.voice_ready or self.voice_listening:
+            return
+        self.voice_listening = True
+        self.talk_button.setText("Listening...")
+        self.voice_begin_worker = self.run_voice_task(
+            lambda _progress: voice_client.start_listening(), None, self.voice_failed
+        )
+
+    def finish_listening(self):
+        if not self.voice_listening:
+            return
+        self.voice_listening = False
+        self.talk_button.setEnabled(False)
+        self.talk_button.setText("Working...")
+        begin = self.voice_begin_worker
+
+        def stop(_progress):
+            if begin is not None:
+                begin.wait(10000)
+            return voice_client.stop_listening()
+
+        self.run_voice_task(stop, self.heard, self.voice_failed)
+
+    def heard(self, text):
+        self.talk_button.setEnabled(self.voice_ready)
+        self.talk_button.setText("Hold to talk")
+        text = (text or "").strip()
+        if not text:
+            return
+        self.chat_input.setText(text)
+        self.send_message()
+
+    def voice_failed(self, error):
+        self.voice_listening = False
+        self.talk_button.setEnabled(self.voice_ready)
+        self.talk_button.setText("Hold to talk" if self.voice_ready else "Voice unavailable")
+        safe = error.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        self.chat_display.append("<i style='color:#aaaaaa'>Voice: " + safe + "</i>")
+
+    def stop_voice(self):
+        if self.voice_ready:
+            self.run_voice_task(lambda _progress: voice_client.stop_speaking(), None, lambda e: print("Voice:", e))
+
+    def speak_reply(self, answer):
+        if not self.voice_ready or not voice_client.load_settings()["speak_replies"]:
+            return
+        self.run_voice_task(lambda _progress: voice_client.speak(answer), None, lambda e: print("Voice:", e))
+
+    def add_voice_controls(self, layout):
+        from PySide6.QtWidgets import QCheckBox
+
+        heading = QLabel("Voice")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        self.voice_status = QLabel(
+            "Hold the Hold to talk button on the Chat page and speak. Everything stays on this computer."
+            if voice_client.installed()
+            else "Voice is not set up yet. Run the voice setup (see docs/voice.md)."
+        )
+        self.voice_status.setWordWrap(True)
+        self.speak_replies_box = QCheckBox("Speak replies out loud")
+        self.speak_replies_box.setChecked(voice_client.load_settings()["speak_replies"])
+        self.speak_replies_box.toggled.connect(
+            lambda checked: voice_client.save_settings({"speak_replies": checked})
+        )
+        layout.addWidget(heading)
+        layout.addWidget(self.voice_status)
+        layout.addWidget(self.speak_replies_box)
+
     def check_services(self):
         checks = [
             ("Ollama", OLLAMA_URL),
@@ -866,6 +990,9 @@ class JazAIWindow(QMainWindow):
     def closeEvent(self, event):
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
+
+        for voice_worker in list(self.voice_workers):
+            voice_worker.wait(3000)
 
         try:
             self.engine.close()

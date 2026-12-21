@@ -1,0 +1,414 @@
+"""JazAI voice helper: speaks for JazAI and listens when you hold the talk button.
+
+Runs as its own small program in its own Python 3.12/3.13 environment, because the
+speech library does not support Python 3.14 yet. JazAI talks to it over localhost.
+
+Everything stays on this computer:
+  hearing:  faster-whisper (MIT), base.en
+  speaking: Kokoro-82M through kokoro-onnx (code MIT, model Apache-2.0)
+
+Safety rules:
+  * Listens only on 127.0.0.1 and only answers requests that carry the secret
+    token in %LOCALAPPDATA%\\JazAI\\config\\voice.token.
+  * Requests from web pages (they carry an Origin header) or with an unexpected
+    Host header are refused, so a website cannot make it speak or listen.
+  * The microphone is only open between "start" and "stop", for at most 30 seconds.
+  * Nothing is recorded to disk.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PORT = 3910
+MAX_RECORD_SECONDS = 30
+MAX_BODY_BYTES = 16 * 1024
+MAX_TEXT_CHARS = 4000
+DEFAULT_VOICE = "bf_emma"
+RECORD_RATE = 16000
+
+MODEL_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+MODEL_FILES = {
+    "kokoro-v1.0.onnx": ("beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a", 325505369),
+    "voices-v1.0.bin": ("bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d", 28214398),
+}
+
+
+# ---------------------------------------------------------------- paths and token
+def local_dir():
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "JazAI"
+
+
+def token_file():
+    return local_dir() / "config" / "voice.token"
+
+
+def models_dir():
+    return local_dir() / "voice" / "models"
+
+
+def load_or_create_token(path=None):
+    path = Path(path) if path else token_file()
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+        if len(value) >= 32:
+            return value
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    value = secrets.token_urlsafe(32)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(value, encoding="utf-8")
+    temporary.replace(path)
+    return value
+
+
+# ---------------------------------------------------------------- text helpers
+def clean_for_speech(text):
+    """Remove markdown that sounds wrong when read aloud."""
+    text = re.sub(r"```.*?```", " (code omitted) ", text, flags=re.S)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"https?://\S+", "a link", text)
+    text = re.sub(r"[*_#>|~]+", " ", text)
+    text = re.sub(r"^\s*[-+]\s+", "", text, flags=re.M)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def split_sentences(text, limit=300):
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    chunks, current = [], ""
+    for part in parts:
+        if not part:
+            continue
+        while len(part) > limit:
+            cut = part.rfind(",", 0, limit)
+            cut = cut + 1 if cut > 40 else limit
+            chunks.append(part[:cut].strip())
+            part = part[cut:].strip()
+        if current and len(current) + len(part) + 1 > limit:
+            chunks.append(current)
+            current = part
+        else:
+            current = (current + " " + part).strip()
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+# ---------------------------------------------------------------- engine
+class VoiceEngine:
+    """Speaking and listening. The speech models and audio device are passed in
+    so they can be replaced in tests."""
+
+    def __init__(self, tts_factory, stt_factory, audio, voice=DEFAULT_VOICE):
+        self._tts_factory = tts_factory
+        self._stt_factory = stt_factory
+        self.audio = audio
+        self.voice = voice
+        self._tts = None
+        self._stt = None
+        self._load_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._speak_lock = threading.Lock()
+        self.speaking = False
+        self.recording = False
+        self._record_timer = None
+
+    def _tts_engine(self):
+        with self._load_lock:
+            if self._tts is None:
+                self._tts = self._tts_factory()
+            return self._tts
+
+    def _stt_engine(self):
+        with self._load_lock:
+            if self._stt is None:
+                self._stt = self._stt_factory()
+            return self._stt
+
+    def warm_up(self):
+        self._tts_engine()
+        self._stt_engine()
+
+    def speak(self, text):
+        text = clean_for_speech(text)[:MAX_TEXT_CHARS]
+        if not text:
+            return 0
+        spoken = 0
+        with self._speak_lock:
+            self._stop.clear()
+            self.speaking = True
+            try:
+                engine = self._tts_engine()
+                for chunk in split_sentences(text):
+                    if self._stop.is_set():
+                        break
+                    samples, rate = engine.create(chunk, self.voice)
+                    if self._stop.is_set():
+                        break
+                    self.audio.play(samples, rate, self._stop)
+                    spoken += 1
+            finally:
+                self.speaking = False
+        return spoken
+
+    def stop_speaking(self):
+        self._stop.set()
+        self.audio.stop()
+
+    def start_recording(self):
+        if self.recording:
+            raise RuntimeError("Already listening.")
+        self.stop_speaking()
+        self.audio.start_recording(RECORD_RATE, MAX_RECORD_SECONDS)
+        self.recording = True
+
+    def stop_recording(self):
+        if not self.recording:
+            return ""
+        self.recording = False
+        data = self.audio.stop_recording()
+        return self.transcribe(data)
+
+    def transcribe(self, data):
+        if data is None or len(data) < RECORD_RATE // 2:  # under half a second
+            return ""
+        segments, _info = self._stt_engine().transcribe(data)
+        return " ".join(part.strip() for part in segments).strip()
+
+
+# ---------------------------------------------------------------- real engines
+class KokoroTTS:
+    def __init__(self, folder):
+        from kokoro_onnx import Kokoro
+        self._kokoro = Kokoro(str(folder / "kokoro-v1.0.onnx"), str(folder / "voices-v1.0.bin"))
+        self._kokoro.create("Ready.", voice=DEFAULT_VOICE, lang="en-us")  # warm up
+
+    def create(self, text, voice):
+        return self._kokoro.create(text, voice=voice, lang="en-us")
+
+
+class WhisperSTT:
+    def __init__(self):
+        from faster_whisper import WhisperModel
+        threads = min(6, os.cpu_count() or 4)
+        self._model = WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=threads)
+
+    def transcribe(self, data):
+        segments, info = self._model.transcribe(data, beam_size=1, language="en")
+        return [s.text for s in segments], info
+
+
+class SoundDeviceAudio:
+    def __init__(self):
+        import numpy
+        import sounddevice
+        self.np = numpy
+        self.sd = sounddevice
+        self._chunks = []
+        self._stream = None
+        self._frames = 0
+        self._limit = 0
+        self._lock = threading.Lock()
+
+    def play(self, samples, rate, stop_event):
+        self.sd.play(samples, rate)
+        duration = len(samples) / rate
+        stop_event.wait(timeout=duration + 0.3)
+        if stop_event.is_set():
+            self.sd.stop()
+        else:
+            self.sd.wait()
+
+    def stop(self):
+        try:
+            self.sd.stop()
+        except Exception:
+            pass
+
+    def start_recording(self, rate, max_seconds):
+        self._chunks = []
+        self._frames = 0
+        self._limit = int(rate * max_seconds)
+
+        def callback(indata, frames, _time, _status):
+            with self._lock:
+                if self._frames < self._limit:
+                    self._chunks.append(indata[:, 0].copy())
+                    self._frames += frames
+
+        self._stream = self.sd.InputStream(samplerate=rate, channels=1, dtype="float32", callback=callback)
+        self._stream.start()
+
+    def stop_recording(self):
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.stop()
+            stream.close()
+        with self._lock:
+            chunks, self._chunks = self._chunks, []
+        if not chunks:
+            return self.np.zeros(0, dtype="float32")
+        return self.np.concatenate(chunks)
+
+
+# ---------------------------------------------------------------- web server
+def make_handler(engine, token, port):
+    allowed_hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "JazAIVoice"
+
+        def log_message(self, *args):
+            pass
+
+        def _send(self, status, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _allowed(self, needs_token=True):
+            if self.headers.get("Host", "") not in allowed_hosts:
+                self._send(403, {"error": "bad host"})
+                return False
+            if self.headers.get("Origin") is not None:
+                self._send(403, {"error": "web pages are not allowed"})
+                return False
+            if needs_token and not secrets.compare_digest(self.headers.get("X-JazAI-Token", ""), token):
+                self._send(401, {"error": "bad token"})
+                return False
+            return True
+
+        def do_GET(self):
+            if self.path == "/health":
+                if self._allowed(needs_token=False):
+                    self._send(200, {"ok": True})
+            elif self.path == "/status":
+                if self._allowed():
+                    self._send(200, {"speaking": engine.speaking, "recording": engine.recording})
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            if not self._allowed():
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY_BYTES:
+                self._send(413, {"error": "body too large"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                self._send(400, {"error": "bad json"})
+                return
+            try:
+                if self.path == "/speak":
+                    text = payload.get("text")
+                    if not isinstance(text, str) or not text.strip():
+                        self._send(400, {"error": "text is required"})
+                        return
+                    threading.Thread(target=self._speak_safely, args=(text,), daemon=True).start()
+                    self._send(200, {"started": True})
+                elif self.path == "/stop":
+                    engine.stop_speaking()
+                    self._send(200, {"stopped": True})
+                elif self.path == "/record/start":
+                    engine.start_recording()
+                    self._send(200, {"listening": True})
+                elif self.path == "/record/stop":
+                    self._send(200, {"text": engine.stop_recording()})
+                else:
+                    self._send(404, {"error": "not found"})
+            except RuntimeError as error:
+                self._send(409, {"error": str(error)})
+            except Exception as error:  # keep the helper alive
+                self._send(500, {"error": "%s: %s" % (type(error).__name__, error)})
+
+        @staticmethod
+        def _speak_safely(text):
+            try:
+                engine.speak(text)
+            except Exception as error:
+                print("Could not speak:", error, file=sys.stderr)
+
+    return Handler
+
+
+def serve(engine, token, port=PORT):
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(engine, token, port))
+    return server
+
+
+# ---------------------------------------------------------------- setup and main
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def download_models(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, (digest, _size) in MODEL_FILES.items():
+        target = folder / name
+        if target.is_file() and sha256_file(target) == digest:
+            continue
+        print("Downloading %s ..." % name, flush=True)
+        part = target.with_suffix(target.suffix + ".part")
+        with urllib.request.urlopen(MODEL_BASE + name, timeout=60) as response, open(part, "wb") as out:
+            while True:
+                block = response.read(1 << 20)
+                if not block:
+                    break
+                out.write(block)
+        if sha256_file(part) != digest:
+            part.unlink(missing_ok=True)
+            raise SystemExit("%s did not match its pinned checksum and was deleted." % name)
+        part.replace(target)
+    print("Speech models are ready.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="JazAI voice helper")
+    parser.add_argument("--setup", action="store_true", help="download the speech models and exit")
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--voice", default=DEFAULT_VOICE)
+    args = parser.parse_args(argv)
+
+    folder = models_dir()
+    if args.setup:
+        download_models(folder)
+        WhisperSTT()  # fetches the hearing model once
+        print("Hearing model is ready.")
+        return 0
+
+    token = load_or_create_token()
+    engine = VoiceEngine(lambda: KokoroTTS(folder), WhisperSTT, SoundDeviceAudio(), args.voice)
+    threading.Thread(target=engine.warm_up, daemon=True).start()
+    server = serve(engine, token, args.port)
+    print("JazAI voice helper listening on 127.0.0.1:%d" % args.port, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

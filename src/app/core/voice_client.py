@@ -1,0 +1,135 @@
+"""JazAI side of voice: talks to the voice helper running on this computer.
+
+The helper (voice/jazai_voice_helper.py) runs in its own Python environment at
+%LOCALAPPDATA%\\JazAI\\voice\\venv. Every request carries the secret token kept in
+%LOCALAPPDATA%\\JazAI\\config\\voice.token. If voice is not set up, every call here
+fails quietly and JazAI keeps working as a text assistant.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+PORT = 3910
+BASE = "http://127.0.0.1:%d" % PORT
+_TIMEOUT = 5
+
+
+class VoiceError(Exception):
+    pass
+
+
+def local_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "JazAI"
+
+
+def token_file() -> Path:
+    return local_dir() / "config" / "voice.token"
+
+
+def settings_file() -> Path:
+    return local_dir() / "config" / "voice.json"
+
+
+def voice_python() -> Path:
+    return local_dir() / "voice" / "venv" / "Scripts" / "pythonw.exe"
+
+
+def helper_script() -> Path:
+    # <repo or install root>/src/app/core/voice_client.py -> <root>/voice/jazai_voice_helper.py
+    return Path(__file__).resolve().parents[3] / "voice" / "jazai_voice_helper.py"
+
+
+def load_settings() -> dict:
+    try:
+        data = json.loads(settings_file().read_text(encoding="utf-8-sig"))
+        return {"speak_replies": bool(data.get("speak_replies", False))}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {"speak_replies": False}
+
+
+def save_settings(settings: dict) -> None:
+    path = settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"speak_replies": bool(settings.get("speak_replies"))}, indent=4), encoding="utf-8")
+    temporary.replace(path)
+
+
+def installed() -> bool:
+    return voice_python().is_file() and helper_script().is_file()
+
+
+def _headers() -> dict:
+    try:
+        token = token_file().read_text(encoding="utf-8").strip()
+    except OSError:
+        raise VoiceError("Voice has not been set up yet.")
+    return {"X-JazAI-Token": token}
+
+
+def _call(method: str, path: str, body: dict | None = None, timeout: float = _TIMEOUT) -> dict:
+    try:
+        response = requests.request(method, BASE + path, json=body, headers=_headers(), timeout=timeout)
+    except requests.RequestException:
+        raise VoiceError("The voice helper is not running.")
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if not response.ok:
+        raise VoiceError(data.get("error") or "Voice helper error %d" % response.status_code)
+    return data
+
+
+def available() -> bool:
+    try:
+        return requests.get(BASE + "/health", timeout=1.5).ok
+    except requests.RequestException:
+        return False
+
+
+def start_helper(register=None, wait: float = 20.0) -> bool:
+    """Start the helper if voice is installed and it is not already running.
+    `register(process)` lets the app remember it so it can be stopped on exit."""
+    if available():
+        return True
+    if not installed():
+        return False
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        process = subprocess.Popen([str(voice_python()), str(helper_script())], creationflags=flags)
+    except OSError:
+        return False
+    if register:
+        register(process)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if available():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def speak(text: str) -> None:
+    _call("POST", "/speak", {"text": text[:4000]})
+
+
+def stop_speaking() -> None:
+    _call("POST", "/stop", {})
+
+
+def start_listening() -> None:
+    _call("POST", "/record/start", {})
+
+
+def stop_listening() -> str:
+    # transcription of up to 30 s of audio on CPU can take a few seconds
+    return _call("POST", "/record/stop", {}, timeout=60).get("text", "")
