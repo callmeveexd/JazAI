@@ -40,6 +40,9 @@
     "note": "Official Windows zip without the CUDA, ROCm and Vulkan folders."
   },
   "python313": {
-    "note": "Pinned by tools/build_offline_pack.py (the Python 3.13 installer used for voice)."
+    "version": "3.13.17",
+    "url": "https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe",
+    "file": "python-3.13.17-amd64.exe",
+    "sha256": "5da012101ba2e17113a9a1cd901e9ce1441086f2b7ecb5de06ec94163899a190"
   }
 }
