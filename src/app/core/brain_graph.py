@@ -76,6 +76,10 @@ def normalize_graph(bank_id, raw):
 
     Node keys are "<bank>:<id>" so several brains can live in one picture.
     Self-links and duplicate links are dropped."""
+    facts = {}
+    for row in (raw or {}).get("table_rows", []) or []:
+        if isinstance(row, dict) and row.get("id") and row.get("fact_type"):
+            facts[row["id"]] = str(row["fact_type"])
     nodes, seen = [], set()
     for entry in (raw or {}).get("nodes", []) or []:
         data = entry.get("data", entry) if isinstance(entry, dict) else {}
@@ -89,6 +93,7 @@ def normalize_graph(bank_id, raw):
             "label": str(data.get("label") or text)[:80], "text": text,
             "context": str(data.get("context") or ""), "date": str(data.get("date") or ""),
             "entities": _entities(data.get("entities")), "color": str(data.get("color") or ""),
+            "fact": str(data.get("fact_type") or facts.get(node_id) or "memory"),
         })
     edges, pairs = [], set()
     for entry in (raw or {}).get("edges", []) or []:
@@ -159,12 +164,13 @@ class ForceLayout:
     stay smooth. Call step() repeatedly; alpha falls towards 0 as it settles.
     Positions are (x, y, z)."""
 
-    def __init__(self, nodes, edges, previous=None, seed=7):
+    def __init__(self, nodes, edges, previous=None, seed=7, repel=1.0, length=1.0):
         rng = random.Random(seed)
         self.keys = [n["key"] for n in nodes]
         self.index = {k: i for i, k in enumerate(self.keys)}
         count = max(1, len(self.keys))
-        self.k = 60.0
+        self.k = 60.0 * max(0.2, min(4.0, length))
+        self.repel = max(0.1, min(5.0, repel))
         banks = sorted({n["bank"] for n in nodes})
         spread = self.k * count ** (1 / 3) * 1.2
         self.x, self.y, self.z = [], [], []
@@ -218,7 +224,7 @@ class ForceLayout:
                         continue
                     if d2 < 0.01:
                         vx, vy, vz, d2 = random.uniform(-1, 1), random.uniform(-1, 1), random.uniform(-1, 1), 1.0
-                    force = k * k / d2
+                    force = self.repel * k * k / d2
                     dx[i] += vx * force; dy[i] += vy * force; dz[i] += vz * force
                     dx[j] -= vx * force; dy[j] -= vy * force; dz[j] -= vz * force
         for i, j, pull in self.links:

@@ -5,13 +5,14 @@ using; other brains can be ticked to see them together with it. Viewing never
 changes any brain."""
 from __future__ import annotations
 
+import html
 import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPushButton, QSlider, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from app.core import brain_graph
 
@@ -27,6 +28,7 @@ def _color(value, fallback="#42a5f5", alpha=255):
 class BrainMapView(QWidget):
     """3D memory map: software-projected (no OpenGL needed), drag to rotate."""
     selection_changed = Signal(str)
+    path_changed = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -54,6 +56,13 @@ class BrainMapView(QWidget):
         self._drag = None
         self._sprites = {}
         self._signature = None
+        self.hidden_facts, self.hidden_links = set(), set()
+        self.query = ""
+        self.match = None
+        self.path = []
+        self._focus_goal = None
+        self._glide = None
+        self.repel, self.length = 1.0, 1.0
         self._last_tick = time.monotonic()
         self.timer = QTimer(self)
         self.timer.setInterval(33)
@@ -92,14 +101,121 @@ class BrainMapView(QWidget):
                 self.neighbors[e["a"]].add(e["b"])
                 self.neighbors[e["b"]].add(e["a"])
         # Settle completely before showing anything, so the map never wobbles on screen.
-        layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=previous)
+        layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=previous, repel=self.repel, length=self.length)
         layout.alpha = 1.0
         layout.settle(400 if len(self.nodes) <= 400 else 200)
         self.pos = layout.positions()
         self.selected = self.hover = None
+        self.path = []
+        self._glide = self._focus_goal = None
+        self._update_match()
         self.message = "" if self.nodes else (
             "No memories in this brain yet. Chat with JazAI and what it keeps will appear here.")
         self._measure()
+        self.update()
+
+    # ---- exploring: filters, search, hubs, focus, path, forces
+    def is_visible(self, key):
+        node = self.by_key.get(key)
+        return node is not None and node.get("fact", "memory") not in self.hidden_facts
+
+    def edge_visible(self, e):
+        if e["type"] in self.hidden_links or (e["type"] == "temporal" and not self.show_time_links):
+            return False
+        return self.is_visible(e["a"]) and self.is_visible(e["b"])
+
+    def set_hidden_facts(self, hidden):
+        self.hidden_facts = set(hidden)
+        self.path = []
+        if self.selected and not self.is_visible(self.selected):
+            self.selected = None
+            self.selection_changed.emit("")
+        self.hover = None
+        self._update_match()
+        self.update()
+
+    def set_hidden_links(self, hidden):
+        self.hidden_links = set(hidden)
+        self.path = []
+        self.update()
+
+    def set_query(self, text):
+        self.query = (text or "").strip().lower()
+        self._update_match()
+        self.update()
+
+    def _update_match(self):
+        q = self.query
+        if not q:
+            self.match = None
+            return
+        self.match = {k for k, n in self.by_key.items() if self.is_visible(k) and (
+            q in n["text"].lower() or q in n["label"].lower() or any(q in name.lower() for name in n["entities"]))}
+
+    def first_match(self):
+        if not self.match:
+            return None
+        return max(self.match, key=lambda k: (self.degree.get(k, 0), k))
+
+    def hubs(self, limit=8):
+        keys = [k for k in self.by_key if self.is_visible(k)]
+        keys.sort(key=lambda k: (-self.degree.get(k, 0), k))
+        return [(k, self.by_key[k]["label"], self.degree.get(k, 0)) for k in keys[:limit]]
+
+    def visible_neighbors(self, key, limit=12):
+        keys = [k for k in self.neighbors.get(key, ()) if self.is_visible(k)]
+        keys.sort(key=lambda k: (-self.degree.get(k, 0), k))
+        return keys[:limit]
+
+    def focus_node(self, key):
+        if not self.is_visible(key):
+            return
+        self.selected = key
+        self.path = []
+        self._focus_goal = key
+        self.selection_changed.emit(key)
+        self.update()
+
+    def trace_path(self, a, b):
+        """Shortest chain of links between two memories (only through what is currently shown)."""
+        adjacent = {}
+        for e in self.edges:
+            if self.edge_visible(e):
+                adjacent.setdefault(e["a"], []).append(e["b"])
+                adjacent.setdefault(e["b"], []).append(e["a"])
+        came, queue = {a: None}, [a]
+        for node in queue:
+            if node == b:
+                break
+            for other in adjacent.get(node, ()):
+                if other not in came:
+                    came[other] = node
+                    queue.append(other)
+        path = []
+        if b in came:
+            node = b
+            while node is not None:
+                path.append(node)
+                node = came[node]
+            path.reverse()
+        self.path = path
+        self.path_changed.emit(list(path))
+        self.update()
+        return path
+
+    def set_forces(self, repel, length):
+        self.repel, self.length = repel, length
+        if not self.nodes:
+            return
+        layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=self.pos, repel=repel, length=length)
+        layout.alpha = 0.8
+        layout.settle(250)
+        end = layout.positions()
+        if self.isVisible():
+            self._glide = {"start": dict(self.pos), "end": end, "n": 0}
+        else:
+            self.pos = end
+            self._measure()
         self.update()
 
     def set_time_links(self, on):
@@ -117,12 +233,43 @@ class BrainMapView(QWidget):
         self.center = (sum(p[0] for p in pts) / n, sum(p[1] for p in pts) / n, sum(p[2] for p in pts) / n)
         self.extent = max(40.0, max(math.dist(p, self.center) for p in pts))
 
+    def view_center(self):
+        left = 270
+        usable_w = max(200, self.width() - self.inset_right - left)
+        return left + usable_w / 2, self.height() / 2
+
     def _tick(self):
         now = time.monotonic()
         dt = min(0.1, now - self._last_tick)
         self._last_tick = now
+        changed = False
+        if self._glide:
+            self._glide["n"] += 1
+            f = min(1.0, self._glide["n"] / 14.0)
+            f = f * f * (3 - 2 * f)
+            start, end = self._glide["start"], self._glide["end"]
+            self.pos = {k: tuple(s + (e - s) * f for s, e in zip(start.get(k, end[k]), end[k])) for k in end}
+            if f >= 1.0:
+                self._glide = None
+                self._measure()
+            changed = True
+        if self._focus_goal and self._drag is None:
+            current = self.project_all().get(self._focus_goal)
+            if current is None:
+                self._focus_goal = None
+            else:
+                cx, cy = self.view_center()
+                dx, dy = cx - current[0], cy - current[1]
+                self.pan = QPointF(self.pan.x() + dx * 0.25, self.pan.y() + dy * 0.25)
+                if self.zoom < 1.6:
+                    self.zoom = min(1.6, self.zoom * 1.05)
+                if abs(dx) < 1.0 and abs(dy) < 1.0 and self.zoom >= 1.59:
+                    self._focus_goal = None
+                changed = True
         if self.auto_rotate and self.nodes and self._drag is None:
             self.yaw += 0.15 * dt
+            changed = True
+        if changed:
             self.update()
 
     # ---- projection
@@ -156,6 +303,8 @@ class BrainMapView(QWidget):
     def node_at(self, point):
         best, best_d, best_depth = None, 1e9, -1
         for key, (sx, sy, f, depth) in self.proj.items():
+            if not self.is_visible(key):
+                continue
             d = math.hypot(sx - point.x(), sy - point.y())
             if d <= self.radius(key) * f + 4 and (depth > best_depth or (abs(depth - best_depth) < 0.02 and d < best_d)):
                 best, best_d, best_depth = key, d, depth
@@ -168,6 +317,7 @@ class BrainMapView(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+            self._focus_goal = None
             self._drag = (event.position(), event.button(), self.yaw, self.pitch, QPointF(self.pan), False)
 
     def mouseMoveEvent(self, event):
@@ -195,9 +345,14 @@ class BrainMapView(QWidget):
             button = self._drag[1]
             self._drag = None
             if not moved and button == Qt.LeftButton:
-                self.selected = self.node_at(event.position())
-                self.selection_changed.emit(self.selected or "")
-                self.update()
+                clicked = self.node_at(event.position())
+                if clicked and self.selected and clicked != self.selected and (event.modifiers() & Qt.ShiftModifier):
+                    self.trace_path(self.selected, clicked)         # shift-click a second memory: show the way between them
+                else:
+                    self.selected = clicked
+                    self.path = []
+                    self.selection_changed.emit(self.selected or "")
+                    self.update()
 
     def mouseDoubleClickEvent(self, event):
         self.reset_view()
@@ -256,36 +411,53 @@ class BrainMapView(QWidget):
         proj = self.project_all()
         focus = self.selected or self.hover
         near = (self.neighbors.get(focus, set()) | {focus}) if focus else None
+        path_set = set(self.path)
+        path_pairs = {frozenset(pair) for pair in zip(self.path, self.path[1:])}
+        match = self.match
         for e in self.edges:
-            if e["type"] == "temporal" and not self.show_time_links:
+            if not self.edge_visible(e):
                 continue
             a, b = proj.get(e["a"]), proj.get(e["b"])
             if a is None or b is None:
                 continue
             lit = near is None or (e["a"] in near and e["b"] in near and focus in (e["a"], e["b"]))
+            on_path = frozenset((e["a"], e["b"])) in path_pairs
+            if path_set:
+                lit = on_path
+            elif match is not None:
+                lit = lit and (e["a"] in match or e["b"] in match)
             cross = e["type"] in ("same", "shared")
             fog = 0.35 + 0.65 * (a[3] + b[3]) / 2
             alpha = int(((170 if cross else 85) if lit else 12) * fog)
             pen = QPen(_color(e["color"], "#7a8499", alpha), 2.0 if cross else 1.0)
-            if cross:
+            if on_path:
+                pen = QPen(QColor(255, 255, 255, 235), 3.0)
+            elif cross:
                 pen.setStyle(Qt.DashLine)
             p.setPen(pen)
             p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
         label_font = QFont(self.font())
         label_font.setPointSize(8)
         for key in sorted(proj, key=lambda k: proj[k][3]):          # far to near
+            if not self.is_visible(key):
+                continue
             node = self.by_key[key]
             sx, sy, f, depth = proj[key]
             r = self.radius(key) * f
             dim = near is not None and key not in near
+            if path_set:
+                dim = key not in path_set
+            elif match is not None:
+                dim = key not in match
             p.setOpacity(0.2 if dim else 0.5 + 0.5 * depth)
             self._draw_node(p, sx, sy, r, self.node_color(node))
             p.setOpacity(1.0)
-            if key == focus:
-                p.setPen(QPen(QColor("#ffffff"), 1.5))
+            if key == focus or key in path_set or (match is not None and key in match):
+                p.setPen(QPen(QColor("#ffd166") if (match is not None and key in match and key != focus) else QColor("#ffffff"), 1.5))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(QPointF(sx, sy), r + 1.5, r + 1.5)
-            if not dim and (key == focus or (self.zoom > 2.2 and depth > 0.5)):
+            if not dim and (key == focus or key in path_set or (self.zoom > 2.2 and depth > 0.5)
+                            or (match is not None and key in match and len(match) <= 12)):
                 p.setFont(label_font)
                 p.setPen(QColor("#cfd6e6"))
                 text = QFontMetrics(label_font).elidedText(node["label"], Qt.ElideRight, 150)
@@ -306,7 +478,7 @@ class BrainMapView(QWidget):
         font.setPointSize(9)
         p.setFont(font)
         rect = QFontMetrics(font).boundingRect(0, 0, 340, 400, Qt.TextWordWrap, text)
-        box = QRectF(14, self.height() - rect.height() - 34, 360, rect.height() + 20)
+        box = QRectF(284, self.height() - rect.height() - 34, 360, rect.height() + 20)
         p.setPen(QPen(QColor("#394252"), 1))
         p.setBrush(QColor(21, 24, 32, 235))
         p.drawRoundedRect(box, 8, 8)
@@ -317,7 +489,11 @@ class BrainMapView(QWidget):
 PANEL_CSS = """
 QFrame#panel { background: rgba(21, 24, 32, 215); border: 1px solid #394252; border-radius: 10px; }
 QFrame#panel QLabel, QFrame#panel QCheckBox { background: transparent; }
-QFrame#panel QTextEdit { background: rgba(15, 18, 24, 170); border: 1px solid #2c3442; }
+QFrame#panel QTextEdit, QFrame#panel QListWidget, QFrame#panel QLineEdit { background: rgba(15, 18, 24, 170); border: 1px solid #2c3442; color: #e8eaf0; }
+QFrame#panel QLabel, QFrame#panel QCheckBox { color: #e8eaf0; }
+QFrame#panel QTabWidget::pane { border: 0; }
+QFrame#panel QTabBar::tab { padding: 4px 9px; background: transparent; color: #8b93a7; }
+QFrame#panel QTabBar::tab:selected { color: #e8eaf0; border-bottom: 2px solid #42a5f5; }
 """
 
 
@@ -337,7 +513,9 @@ class BrainPage(QWidget):
         self.setStyleSheet(PANEL_CSS)
 
         self.view = BrainMapView(self)
-        self.view.selection_changed.connect(lambda _k: None)
+        self.hidden_facts, self.fact_boxes = set(), {}
+        self.view.selection_changed.connect(self._selection)
+        self.view.path_changed.connect(self._path)
 
         # brain picker
         self.picker = QFrame(self)
@@ -364,6 +542,7 @@ class BrainPage(QWidget):
         refresh.clicked.connect(self.reload)
         pl.addWidget(refresh)
         self.picker.setFixedWidth(250)
+        self.build_explore()
 
         # chat on top of the map (shares the Chat page's conversation)
         self.chat = QFrame(self)
@@ -391,6 +570,7 @@ class BrainPage(QWidget):
         self.chat_open = True
         self.chat.setFixedWidth(380)
         self.picker.raise_()
+        self.explore.raise_()
         self.chat.raise_()
 
     def resizeEvent(self, event):
@@ -404,7 +584,10 @@ class BrainPage(QWidget):
     def fit_picker(self):
         layout = self.picker.layout()
         layout.activate()
-        self.picker.setGeometry(14, 14, 250, max(layout.sizeHint().height(), layout.minimumSize().height()) + 4)
+        picker_h = max(layout.sizeHint().height(), layout.minimumSize().height()) + 4
+        self.picker.setGeometry(14, 14, 250, picker_h)
+        top = 14 + picker_h + 10
+        self.explore.setGeometry(14, top, 250, max(240, self.height() - top - 14))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -455,15 +638,17 @@ class BrainPage(QWidget):
         ordered = [graphs[b] for b in [self.current_bank] + sorted(self.picked - {self.current_bank}) if b in graphs]
         if not ordered:
             self.view.set_graph({"nodes": [], "edges": [], "banks": []}, self.current_bank)
+            self.refresh_explore()
             self.status.setText("This brain has no memories yet.")
             return
         merged = brain_graph.merge_graphs(ordered)
         self.view.set_graph(merged, self.current_bank)
+        self.refresh_explore()
         cross = sum(1 for e in merged["edges"] if e["type"] in ("same", "shared"))
         text = "%d memories" % len(merged["nodes"])
         if len(ordered) > 1:
             text += ", %d links between brains" % cross
-        self.status.setText(text + ". Drag to rotate, scroll to zoom, right-drag to move, double-click to reset.")
+        self.status.setText(text + ". Drag to rotate, scroll to zoom, right-drag to move, double-click to reset, shift-click a second memory to trace a path.")
 
     def _failed(self, error):
         self.loading = False
@@ -500,3 +685,193 @@ class BrainPage(QWidget):
         (self.picked.add if on else self.picked.discard)(bank_id)
         self.picked.add(self.current_bank)
         self.reload()
+
+    # ---- explore panel: Find / Filter / Inspect
+    def build_explore(self):
+        self.explore = QFrame(self)
+        self.explore.setObjectName("panel")
+        outer = QVBoxLayout(self.explore)
+        outer.setContentsMargins(8, 6, 8, 8)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs)
+
+        find = QWidget()
+        fl = QVBoxLayout(find)
+        fl.setContentsMargins(0, 8, 0, 0)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search the brain...")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._search_changed)
+        self.search.returnPressed.connect(self._search_enter)
+        self.search_info = QLabel("")
+        self.search_info.setStyleSheet("color: #8b93a7; font-size: 12px;")
+        self.hub_list = QListWidget()
+        self.hub_list.itemClicked.connect(self._item_clicked)
+        fl.addWidget(self.search)
+        fl.addWidget(self.search_info)
+        fl.addWidget(QLabel("Top hubs (most linked)"))
+        fl.addWidget(self.hub_list, 1)
+        self.tabs.addTab(find, "Find")
+
+        flt = QWidget()
+        gl = QVBoxLayout(flt)
+        gl.setContentsMargins(0, 8, 0, 0)
+        gl.addWidget(QLabel("Kinds of memory"))
+        self.fact_layout = QVBoxLayout()
+        gl.addLayout(self.fact_layout)
+        gl.addWidget(QLabel("Links"))
+        self.link_boxes = {}
+        for kind, label in (("semantic", "Similar meaning"), ("entity", "Same person or thing")):
+            box = QCheckBox(label)
+            box.setChecked(True)
+            box.toggled.connect(self._links_changed)
+            self.link_boxes[kind] = box
+            gl.addWidget(box)
+        gl.addWidget(QLabel("Forces"))
+        self.repel_slider = self._slider("Repel", gl)
+        self.length_slider = self._slider("Link length", gl)
+        self.force_timer = QTimer(self)
+        self.force_timer.setSingleShot(True)
+        self.force_timer.setInterval(300)
+        self.force_timer.timeout.connect(self._apply_forces)
+        reset = QPushButton("Reset forces")
+        reset.clicked.connect(self._reset_forces)
+        gl.addWidget(reset)
+        gl.addStretch(1)
+        self.tabs.addTab(flt, "Filter")
+
+        ins = QWidget()
+        il = QVBoxLayout(ins)
+        il.setContentsMargins(0, 8, 0, 0)
+        self.inspector = QTextEdit()
+        self.inspector.setReadOnly(True)
+        self.inspector.setPlaceholderText("Click a memory to read it here. Shift-click a second one to trace the path between them.")
+        self.path_label = QLabel("")
+        self.path_label.setWordWrap(True)
+        self.path_label.setStyleSheet("color: #ffd166; font-size: 12px;")
+        self.neighbor_list = QListWidget()
+        self.neighbor_list.itemClicked.connect(self._item_clicked)
+        il.addWidget(self.inspector, 2)
+        il.addWidget(self.path_label)
+        il.addWidget(QLabel("Connected to"))
+        il.addWidget(self.neighbor_list, 1)
+        self.tabs.addTab(ins, "Inspect")
+
+    def _slider(self, name, layout):
+        row = QHBoxLayout()
+        label = QLabel(name)
+        label.setFixedWidth(78)
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(4, 25)
+        slider.setValue(10)
+        slider.valueChanged.connect(lambda _v: self.force_timer.start())
+        row.addWidget(label)
+        row.addWidget(slider)
+        layout.addLayout(row)
+        return slider
+
+    def refresh_explore(self):
+        counts, colors = {}, {}
+        for node in self.view.nodes:
+            fact = node.get("fact", "memory")
+            counts[fact] = counts.get(fact, 0) + 1
+            colors.setdefault(fact, node["color"])
+        while self.fact_layout.count():
+            item = self.fact_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.fact_boxes = {}
+        single = len(self.view.banks) <= 1
+        for fact in sorted(counts):
+            box = QCheckBox("%s  (%d)" % (fact.capitalize(), counts[fact]))
+            box.setChecked(fact not in self.hidden_facts)
+            if single and colors.get(fact):
+                box.setStyleSheet("QCheckBox { color: %s; }" % colors[fact])
+            box.toggled.connect(self._facts_changed)
+            self.fact_boxes[fact] = box
+            self.fact_layout.addWidget(box)
+        self.view.set_hidden_facts(self.hidden_facts & set(counts))
+        self.refresh_hubs()
+        self._search_changed(self.search.text())
+
+    def refresh_hubs(self):
+        self.hub_list.clear()
+        for key, label, degree in self.view.hubs():
+            item = QListWidgetItem("%s  (%d)" % (label[:48], degree))
+            item.setData(Qt.UserRole, key)
+            self.hub_list.addItem(item)
+
+    def _facts_changed(self, _on=False):
+        self.hidden_facts = {f for f, box in self.fact_boxes.items() if not box.isChecked()}
+        self.view.set_hidden_facts(self.hidden_facts)
+        self.refresh_hubs()
+        self._search_changed(self.search.text())
+
+    def _links_changed(self, _on=False):
+        self.view.set_hidden_links({k for k, box in self.link_boxes.items() if not box.isChecked()})
+
+    def _search_changed(self, text):
+        self.view.set_query(text)
+        if not text.strip():
+            self.search_info.setText("")
+        else:
+            count = len(self.view.match or ())
+            self.search_info.setText("%d memor%s match. Press Enter to jump to the best one." % (count, "y" if count == 1 else "ies"))
+
+    def _search_enter(self):
+        key = self.view.first_match()
+        if key:
+            self.view.focus_node(key)
+
+    def _item_clicked(self, item):
+        key = item.data(Qt.UserRole)
+        if key:
+            self.view.focus_node(key)
+
+    def _selection(self, key):
+        node = self.view.by_key.get(key)
+        self.path_label.setText("")
+        self.neighbor_list.clear()
+        if node is None:
+            self.inspector.clear()
+            return
+        parts = ["<p>%s</p>" % html.escape(node["text"] or node["label"]).replace("\n", "<br>")]
+        facts = []
+        if node.get("fact"):
+            facts.append("Kind: " + html.escape(node["fact"]))
+        if node["date"]:
+            facts.append("Date: " + html.escape(node["date"][:10]))
+        if node["context"]:
+            facts.append("Context: " + html.escape(node["context"]))
+        if node["entities"]:
+            facts.append("About: " + html.escape(", ".join(node["entities"][:8])))
+        if len(self.view.banks) > 1:
+            facts.append("Brain: " + html.escape(node["bank"]))
+        facts.append("Links: %d" % self.view.degree.get(key, 0))
+        parts.append("<p style='color:#8b93a7'>" + "<br>".join(facts) + "</p>")
+        self.inspector.setHtml("".join(parts))
+        for other in self.view.visible_neighbors(key):
+            item = QListWidgetItem(self.view.by_key[other]["label"][:52])
+            item.setData(Qt.UserRole, other)
+            self.neighbor_list.addItem(item)
+        self.tabs.setCurrentIndex(2)
+
+    def _path(self, path):
+        self.tabs.setCurrentIndex(2)
+        if not path:
+            self.path_label.setText("No path between them with what is shown now. Try showing more kinds of links.")
+            return
+        names = [self.view.by_key[k]["label"][:28] for k in path if k in self.view.by_key]
+        self.path_label.setText("Path, %d step%s: %s" % (len(path) - 1, "" if len(path) == 2 else "s", "  >  ".join(names)))
+
+    def _apply_forces(self):
+        self.view.set_forces(self.repel_slider.value() / 10.0, self.length_slider.value() / 10.0)
+
+    def _reset_forces(self):
+        for slider in (self.repel_slider, self.length_slider):
+            slider.blockSignals(True)
+            slider.setValue(10)
+            slider.blockSignals(False)
+        self._apply_forces()
