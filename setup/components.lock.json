@@ -29,5 +29,10 @@
   },
   "model": {
     "default": "qwen3.5:2b"
+  },
+  "ollama_cpu": {
+    "version": "0.40.24",
+    "official_sha256": "facd06d85ff7375a14e8f32a0b32295357a8325500090b7768ab3d3b05dbda7d",
+    "note": "Run py tools/build_ollama_cpu.py to build and pin the trimmed package (adds file and sha256)."
   }
 }

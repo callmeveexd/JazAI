@@ -178,7 +178,8 @@ def find_ollama(ctx):
     found = shutil.which("ollama")
     if found:
         return found
-    for base in (ctx.paths.local / "Programs" / "Ollama", Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Ollama"):
+    for base in (ctx.paths.local / "Programs" / "Ollama", Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Ollama",
+                 ctx.paths.root / "ollama"):          # the last one is JazAI's own trimmed copy
         candidate = base / "ollama.exe"
         if candidate.is_file():
             return str(candidate)
@@ -228,11 +229,53 @@ def step_system(ctx):
         ctx.log("  Warning: setup is running on Python %d.%d; JazAI is tested on 3.14." % sys.version_info[:2])
 
 
+def find_bundled_ollama(ctx):
+    """JazAI's trimmed Ollama package, carried inside the setup program (or in an offline folder).
+    Returns a verified path, or None when this setup has no pinned package."""
+    entry = ctx.lock.get("ollama_cpu") or {}
+    expected = (entry.get("sha256") or "").lower()
+    if not expected or not entry.get("file"):
+        return None
+    places = [HERE / entry["file"]]
+    if ctx.offline_dir:
+        places += [m for m in ctx.offline_dir.rglob(entry["file"]) if m.is_file()]
+    for place in places:
+        if place.is_file():
+            if sha256_file(place).lower() != expected:
+                raise SetupError("%s does not match its pinned SHA-256. It was not used." % place)
+            return place
+    return None
+
+
+def install_bundled_ollama(ctx, archive):
+    target = ctx.paths.root / "ollama"
+    ctx.log("  Installing JazAI's own Ollama (CPU only, about 90 MB) into %s" % target)
+    if ctx.dry_run:
+        return
+    staging = ctx.paths.root / "ollama.new"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    safe_extract(archive, staging)
+    if not (staging / "ollama.exe").is_file():
+        shutil.rmtree(staging, ignore_errors=True)
+        raise SetupError("The Ollama package does not contain ollama.exe.")
+    shutil.rmtree(target, ignore_errors=True)
+    staging.replace(target)
+
+
 def step_ollama(ctx):
     ctx.log("[2/9] Ollama")
     existing = find_ollama(ctx)
     if existing:
         ctx.log("  Found existing Ollama: %s (left as is)" % existing)
+        return
+    bundled = find_bundled_ollama(ctx)
+    if bundled is None and (ctx.lock.get("ollama_cpu") or {}).get("sha256") and (ctx.lock["ollama_cpu"].get("url")):
+        bundled = fetch(ctx, ctx.lock["ollama_cpu"])
+    if bundled is not None:
+        install_bundled_ollama(ctx, bundled)
+        if not ctx.dry_run and not find_ollama(ctx):
+            raise SetupError("Ollama was installed but was not found afterwards.")
         return
     entry = ctx.lock["ollama"]
     if not ctx.ask("Ollama %s is not installed. Download and install it (about %.1f GB)?" % (entry["version"], entry.get("size", 0) / 1024 ** 3)):
@@ -600,7 +643,7 @@ def diagnostics(ctx):
              "Free disk: %.1f GB" % (shutil.disk_usage(p.local.anchor or str(p.local)).free / 1024 ** 3)]
     model_file = p.data / "config" / "model.json"
     lines.append("Model setting: %s" % (model_file.read_text(encoding="utf-8-sig").replace("\n", " ") if model_file.is_file() else "not set"))
-    pinned = [name for name in ("app", "python", "ollama", "node") if ctx.lock[name].get("sha256")]
+    pinned = [name for name in ("app", "python", "ollama", "ollama_cpu", "node") if (ctx.lock.get(name) or {}).get("sha256")]
     lines.append("Pinned checksums: %s" % ", ".join(pinned))
     report = "\n".join(lines)
     ctx.log(report)
@@ -660,7 +703,8 @@ def uninstall(ctx):
     if p.root.resolve() != expected.resolve():
         raise SetupError("Refusing to remove an unexpected folder: %s" % p.root)
     ctx.log("Uninstall removes the JazAI program files and Desktop shortcut.")
-    ctx.log("It does not remove Ollama, Python, Node.js, the Hindsight memory database or your data.")
+    ctx.log("It does not remove Python, Node.js, an Ollama you installed yourself, your downloaded AI models, the Hindsight memory database or your data.")
+    ctx.log("JazAI's own Ollama copy (inside the JazAI folder) is removed with it.")
     if not ctx.ask("Remove JazAI?", default=False):
         return
     if not ctx.dry_run:

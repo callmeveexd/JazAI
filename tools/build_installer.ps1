@@ -13,11 +13,21 @@ $python = Join-Path $venv "Scripts\python.exe"
 & $python -m pip install --disable-pip-version-check --quiet "pyinstaller==6.19.0"
 if ($LASTEXITCODE -ne 0) { Write-Host "Could not install PyInstaller." -ForegroundColor Red; exit 1 }
 $setup = Join-Path $repo "setup"
+$lock = Get-Content (Join-Path $setup "components.lock.json") -Raw | ConvertFrom-Json
+$extra = @()
+if ($lock.ollama_cpu -and $lock.ollama_cpu.sha256) {
+  $pack = Join-Path $out $lock.ollama_cpu.file
+  if (-not (Test-Path $pack)) { Write-Host "Missing $pack. Run: py tools\build_ollama_cpu.py" -ForegroundColor Red; exit 1 }
+  if ((Get-FileHash $pack -Algorithm SHA256).Hash.ToLower() -ne $lock.ollama_cpu.sha256.ToLower()) { Write-Host "$pack does not match the pinned checksum. Run: py tools\build_ollama_cpu.py" -ForegroundColor Red; exit 1 }
+  $extra = @("--add-data", "$pack;.")
+  Write-Host "Bundling the trimmed Ollama ($($lock.ollama_cpu.file))"
+} else { Write-Host "No trimmed Ollama pinned; the installer will download the full Ollama when needed." -ForegroundColor Yellow }
 $name = "JazAI-Setup-$version"
 & $python -m PyInstaller --noconfirm --clean --onefile --console --name $name `
   --distpath $out --workpath (Join-Path $work "build") --specpath (Join-Path $work "spec") `
   --add-data "$setup\JazAI-Setup.ps1;." --add-data "$setup\jazai_setup.py;." `
   --add-data "$setup\jazai_setup_gui.py;." --add-data "$setup\components.lock.json;." `
+  @extra `
   (Join-Path $setup "installer_stub.py")
 if ($LASTEXITCODE -ne 0) { Write-Host "The build failed." -ForegroundColor Red; exit 1 }
 $exe = Join-Path $out "$name.exe"

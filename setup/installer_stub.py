@@ -25,6 +25,8 @@ def extract(destination: Path, source: Path | None = None) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
     for name in FILES:
         shutil.copy2(source / name, destination / name)
+    for extra in source.glob("JazAI-Ollama-CPU-*.zip"):     # the trimmed Ollama, when this build carries one
+        shutil.copy2(extra, destination / extra.name)
     return destination / "JazAI-Setup.ps1"
 
 

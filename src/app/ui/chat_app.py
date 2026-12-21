@@ -75,6 +75,7 @@ def find_ollama():
     candidates = [
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
         Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "Ollama" / "ollama.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "JazAI" / "ollama" / "ollama.exe",   # installed by JazAI Setup
     ]
 
     for candidate in candidates:
