@@ -26,11 +26,13 @@ from PySide6.QtWidgets import (
     QLineEdit,
 )
 from PySide6.QtWidgets import (QFileDialog, QMessageBox, QInputDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit, QPushButton)
+from PySide6.QtWidgets import QComboBox
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(WORKSPACE))
 
 from app.core.engine import JazAIEngine
+from app.core.model_settings import load_model
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -190,7 +192,7 @@ def start_required_services():
             env = os.environ.copy()
             env["HINDSIGHT_API_LLM_PROVIDER"] = "ollama"
             env["HINDSIGHT_API_LLM_BASE_URL"] = "http://127.0.0.1:11434/v1"
-            env["HINDSIGHT_API_LLM_MODEL"] = "qwen3.5:2b"
+            env["HINDSIGHT_API_LLM_MODEL"] = load_model()
             env["HINDSIGHT_API_LLM_MAX_CONCURRENT"] = "1"
             env["HINDSIGHT_API_ENABLE_OBSERVATIONS"] = "false"
             env["HINDSIGHT_API_DATABASE_URL"] = (
@@ -230,12 +232,28 @@ class ChatWorker(QThread):
             self.failed.emit(str(error))
 
 
+class FunctionWorker(QThread):
+    progress = Signal(str)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, function):
+        super().__init__()
+        self.function = function
+
+    def run(self):
+        try:
+            self.finished_ok.emit(self.function(self.progress.emit))
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
 class JazAIWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
 
-        self.engine = JazAIEngine(bank_id=load_or_create_bank_id())
+        self.engine = JazAIEngine(model=load_model(), bank_id=load_or_create_bank_id())
         self.worker = None
 
         self.observation_enabled = load_observation_setting()
@@ -500,6 +518,123 @@ class JazAIWindow(QMainWindow):
             QMessageBox.critical(self, "ZIM import failed", str(error) +
                 "\nInstall optional helper: py -m pip install -r requirements-knowledge-library.txt")
 
+    def add_model_controls(self, layout):
+        from app.core.model_advisor import load_catalog
+
+        heading = QLabel("Model")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        self.model_status = QLabel("Current model: " + self.engine.model)
+        self.model_choice = QComboBox()
+        catalog, _notes = load_catalog()
+        tags = [entry.tag for entry in catalog]
+        if self.engine.model not in tags:
+            tags.insert(0, self.engine.model)
+        self.model_choice.addItems(tags)
+        self.model_choice.setCurrentText(self.engine.model)
+        self.model_check_button = QPushButton("Check model fit for this computer")
+        self.model_check_button.clicked.connect(self.check_model_fit)
+        self.model_switch_button = QPushButton("Switch to the selected model")
+        self.model_switch_button.clicked.connect(self.switch_model_clicked)
+        self.model_report = QTextEdit()
+        self.model_report.setReadOnly(True)
+        self.model_report.setMaximumHeight(230)
+        self.model_report.setPlaceholderText(
+            "Click \"Check model fit\" to see what this computer can run."
+        )
+        self.model_worker = None
+        for widget in (heading, self.model_status, self.model_choice,
+                       self.model_check_button, self.model_switch_button, self.model_report):
+            layout.addWidget(widget)
+
+    def set_model_busy(self, busy, text=None):
+        self.model_check_button.setEnabled(not busy)
+        self.model_switch_button.setEnabled(not busy)
+        self.model_choice.setEnabled(not busy)
+        if text is not None:
+            self.model_status.setText(text)
+
+    def check_model_fit(self):
+        if self.model_worker is not None and self.model_worker.isRunning():
+            return
+        from app.core.model_settings import fit_report
+
+        current = self.engine.model
+        self.set_model_busy(True, "Checking this computer...")
+        self.model_worker = FunctionWorker(lambda progress: fit_report(current))
+        self.model_worker.finished_ok.connect(self.show_model_report)
+        self.model_worker.failed.connect(self.show_model_error)
+        self.model_worker.start()
+
+    def show_model_report(self, result):
+        report, recommended = result
+        self.model_report.setPlainText(report)
+        if recommended:
+            index = self.model_choice.findText(recommended)
+            if index >= 0:
+                self.model_choice.setCurrentIndex(index)
+        self.set_model_busy(False, "Current model: " + self.engine.model)
+
+    def show_model_error(self, error):
+        self.set_model_busy(False, "Current model: " + self.engine.model)
+        QMessageBox.warning(self, "Model", error)
+
+    def switch_model_clicked(self):
+        if self.model_worker is not None and self.model_worker.isRunning():
+            return
+        if self.worker is not None and self.worker.isRunning():
+            QMessageBox.information(
+                self, "Model", "Wait for JazAI to finish answering, then try again."
+            )
+            return
+        tag = self.model_choice.currentText().strip()
+        if tag == self.engine.model:
+            QMessageBox.information(self, "Model", tag + " is already the current model.")
+            return
+
+        from app.core.model_advisor import load_catalog
+        from app.core.model_settings import switch_model
+
+        catalog, _notes = load_catalog()
+        sizes = [entry.download_gb for entry in catalog if entry.tag == tag]
+        detail = " (about %.1f GB)" % sizes[0] if sizes else ""
+        answer = QMessageBox.question(
+            self,
+            "Switch model",
+            "Switch to " + tag + "?\n\n"
+            "JazAI will download it if it is not installed" + detail + " and test it first. "
+            "Your current model keeps working until the test succeeds."
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self.set_model_busy(True, "Starting...")
+        self.model_worker = FunctionWorker(lambda progress: switch_model(tag, progress))
+        self.model_worker.progress.connect(self.model_status.setText)
+        self.model_worker.finished_ok.connect(self.model_switched)
+        self.model_worker.failed.connect(self.model_switch_failed)
+        self.model_worker.start()
+
+    def model_switched(self, result):
+        self.engine.model = result["model"]
+        self.set_model_busy(False, "Current model: " + self.engine.model)
+        if result.get("changed"):
+            QMessageBox.information(
+                self,
+                "Model switched",
+                "Chat now uses " + result["model"] + ".\n\n"
+                "The memory service keeps using the previous model until it restarts. "
+                "To apply it there too, restart your computer, or end hindsight-api.exe "
+                "in Task Manager and open JazAI again."
+            )
+
+    def model_switch_failed(self, error):
+        self.set_model_busy(False, "Current model: " + self.engine.model)
+        QMessageBox.warning(
+            self,
+            "Model not changed",
+            "JazAI is still using " + self.engine.model + ".\n\n" + error
+        )
+
     def create_settings_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -508,7 +643,6 @@ class JazAIWindow(QMainWindow):
         title.setStyleSheet("font-size: 24px; font-weight: bold;")
 
         info = QLabel(
-            "Model: qwen3.5:2b\n"
             "Memory: Hindsight\n"
             "Voice: Disabled for now\n"
             "Ollama: localhost:11434\n"
@@ -520,6 +654,7 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(title)
         layout.addWidget(info)
         layout.addWidget(self.settings_observation_status)
+        self.add_model_controls(layout)
         layout.addStretch()
 
         self.pages.addWidget(page)
