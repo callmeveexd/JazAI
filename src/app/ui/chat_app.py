@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-from PySide6.QtCore import QThread, Signal, QUrl
+from PySide6.QtCore import QThread, Signal, QUrl, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -34,6 +34,7 @@ sys.path.insert(0, str(WORKSPACE))
 from app.core.engine import JazAIEngine
 from app.core.model_settings import load_model
 from app.core import voice_client
+from app.core import commands
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -747,6 +748,7 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(self.settings_observation_status)
         self.add_model_controls(layout)
         self.add_voice_controls(layout)
+        self.add_command_controls(layout)
         layout.addStretch()
 
         self.pages.addWidget(page)
@@ -808,6 +810,9 @@ class JazAIWindow(QMainWindow):
             return
 
         self.chat_input.clear()
+
+        if self.try_command(message):
+            return
 
         safe_message = (
             message.replace("&", "&amp;")
@@ -974,6 +979,92 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(heading)
         layout.addWidget(self.voice_status)
         layout.addWidget(self.speak_replies_box)
+
+    # ---- commands: open things, time, timers, volume, media ----
+    def say(self, who, color, text):
+        safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+        self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, who, safe))
+
+    def try_command(self, message):
+        action = commands.parse(message, commands.load_targets())
+        if action is None:
+            return False
+
+        self.say("You", "#79b8ff", message)
+        label = action.key or action.kind
+
+        if action.kind == "unknown":
+            reply = action.message
+            commands.log({"action": label, "text": message, "outcome": "not understood"})
+        else:
+            approved = commands.load_approved()
+            allowed = True
+            if action.needs_confirm and action.key not in approved:
+                answer = QMessageBox.question(
+                    self,
+                    "Allow this action?",
+                    "JazAI wants to " + action.description + ".\n\n"
+                    "If you choose Yes, JazAI remembers this action and will run it next time without asking.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if answer == QMessageBox.Yes:
+                    approved.add(action.key)
+                    commands.save_approved(approved)
+                else:
+                    allowed = False
+            if not allowed:
+                reply = "Okay, I will not do that."
+                commands.log({"action": label, "text": message, "outcome": "declined"})
+            else:
+                try:
+                    reply = commands.execute(action)
+                    if action.kind == "timer":
+                        seconds = action.seconds
+                        QTimer.singleShot(seconds * 1000, lambda s=seconds: self.timer_done(s))
+                    commands.log({"action": label, "text": message, "outcome": "ran"})
+                except Exception as error:
+                    reply = "I could not do that: " + str(error)
+                    commands.log({"action": label, "text": message, "outcome": "failed: " + str(error)})
+
+        self.say("JazAI", "#8fd694", reply)
+        self.speak_reply(reply)
+        return True
+
+    def timer_done(self, seconds):
+        text = "Your " + commands.describe_seconds(seconds) + " timer is done."
+        self.say("JazAI", "#8fd694", text)
+        QApplication.beep()
+        self.speak_reply(text)
+
+    def add_command_controls(self, layout):
+        heading = QLabel("Commands")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        info = QLabel(
+            "Typed or spoken commands such as: open notepad, go to a site, what time is it, "
+            "set a timer for 5 minutes, volume up, pause. Apps, folders and sites must be on your list. "
+            "JazAI asks the first time and remembers your Yes."
+        )
+        info.setWordWrap(True)
+        edit_button = QPushButton("Edit my apps, folders and sites")
+        edit_button.clicked.connect(self.edit_command_list)
+        forget_button = QPushButton("Forget saved approvals")
+        forget_button.clicked.connect(self.forget_command_approvals)
+        layout.addWidget(heading)
+        layout.addWidget(info)
+        layout.addWidget(edit_button)
+        layout.addWidget(forget_button)
+
+    def edit_command_list(self):
+        path = commands.ensure_targets_file()
+        try:
+            subprocess.Popen(["notepad.exe", str(path)])
+        except OSError as error:
+            QMessageBox.warning(self, "Could not open the list", str(error))
+
+    def forget_command_approvals(self):
+        commands.save_approved(set())
+        QMessageBox.information(self, "Approvals cleared", "JazAI will ask again before running each action.")
 
     def check_services(self):
         checks = [
