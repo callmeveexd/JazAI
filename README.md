@@ -11,6 +11,7 @@ A private AI assistant that runs on your own Windows PC. It chats using a local 
 - **Observation Lock** (on by default): your messages are not saved to memory until you unlock it.
 - **Knowledge Library**: search offline knowledge, search the Kiwix catalog, and import `.zim` archives. See [docs/knowledge-library.md](docs/knowledge-library.md).
 - **Model advisor**: checks your computer's memory, graphics card and disk, recommends a `qwen3.5` model that fits, and lets you switch models from Settings. JazAI asks before downloading anything. See [docs/model-advisor.md](docs/model-advisor.md).
+- **Setup program (early version)**: installs the app, its Python environment and the model, with Repair, Update, Backup, Restore, Diagnostics and Uninstall. Every download is checked against a pinned checksum. Tested on one computer so far. See [setup/README.md](setup/README.md).
 - **Desktop app** with five pages: Chat, Brain Viewer, System Monitor, Settings and Knowledge Library.
 
 ## Quick start
@@ -78,9 +79,9 @@ py -m unittest discover -s tests
 
 ## Planned
 
-These are goals, in rough order. None of them exist yet.
+These are goals, in rough order. None of them is finished yet.
 
-- [ ] **One installer.** A single Windows installer that sets up Python, Ollama, the model, memory and the app, so the commands above are no longer needed.
+- [ ] **One installer (.exe).** A single Windows installer so the commands above are no longer needed. An early version that runs from PowerShell is in [setup/](setup/); the single .exe is not built yet.
 - [ ] **Voice.** Speak to JazAI and hear it answer, using speech recognition and speech output that run locally.
 - [ ] **Voice and text commands.** JazAI can run actions on your computer when you ask. Planned safeguards: only actions from an approved list, a confirmation prompt before anything that changes or deletes data, and a log of everything it ran.
 - [ ] **ESP32 companion.** A small round ESP32 board with a screen, microphone and speaker, showing an animated JazAI mascot. The board connects over Wi-Fi to JazAI running on your PC. The PC does the listening, thinking and speaking, and the board is the face. The first target is a round ESP32-S3 board such as the Waveshare ESP32-S3 Touch AMOLED 1.75".

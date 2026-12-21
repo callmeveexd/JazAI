@@ -1,0 +1,30 @@
+{
+  "app": {
+    "repo": "callmeveexd/JazAI",
+    "ref": "main",
+    "note": "Pin 'ref' to a release tag or commit once you publish one."
+  },
+  "python": {
+    "version": "3.14.11",
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe",
+    "file": "python-3.14.11-amd64.exe",
+    "sha256": "6151191bc5710e215e92edd214056313415330105e563c8028b78054539dabae"
+  },
+  "ollama": {
+    "version": "0.40.24",
+    "url": "https://github.com/ollama/ollama/releases/download/v0.40.24/OllamaSetup.exe",
+    "file": "OllamaSetup-0.40.24.exe",
+    "size": 2080988552,
+    "sha256": "6de987ad5e448e57c198ced2e08bdbae612c622689590c9211cdae5ce350e3bb"
+  },
+  "node": {
+    "version": "26.15.1",
+    "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-x64.msi",
+    "file": "node-v26.15.1-x64.msi",
+    "sha256": "23756b66f3818ec4a8eeb205eb7088c9559b126444cb1f63351bbe9dce78ff82",
+    "optional": true
+  },
+  "model": {
+    "default": "qwen3.5:2b"
+  }
+}
