@@ -1,0 +1,175 @@
+"""Status ring for the Chat page: shows whether JazAI is ready, listening, thinking or speaking.
+
+Pure QPainter, no extra packages. The animation timer only runs while the ring is visible, and
+it slows down when nothing is happening.
+"""
+import math
+import re
+import time
+
+from PySide6.QtCore import Qt, QRectF, QTimer
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+
+STATES = ("ready", "listening", "thinking", "speaking", "offline")
+LABELS = {"ready": "ONLINE", "listening": "LISTENING", "thinking": "THINKING", "speaking": "SPEAKING", "offline": "OFFLINE"}
+COLORS = {"ready": "#42a5f5", "listening": "#ff9f43", "thinking": "#c792ea", "speaking": "#6fdc8c", "offline": "#4a5163"}
+WORDS_PER_SECOND = 2.6
+
+
+def speaking_seconds(text):
+    """Roughly how long a reply takes to read aloud (the voice helper does not report when it ends)."""
+    words = len(re.findall(r"\S+", text or ""))
+    return max(1.0, min(120.0, words / WORDS_PER_SECOND + 0.8))
+
+
+class StatusRing(QWidget):
+    def __init__(self, size=76, parent=None):
+        super().__init__(parent)
+        self.state = "ready"
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.update)
+        self._start = time.monotonic()
+
+    def set_state(self, value):
+        if value not in STATES:
+            value = "ready"
+        if value != self.state:
+            self.state = value
+            self._retime()
+            self.update()
+
+    def interval(self):
+        if self.state == "offline":
+            return 0
+        return 110 if self.state == "ready" else 40
+
+    def _retime(self):
+        ms = self.interval()
+        if not self.isVisible() or ms == 0:
+            self._timer.stop()
+        else:
+            self._timer.start(ms)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._retime()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, _event):
+        t = time.monotonic() - self._start
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.width()
+        c = w / 2.0
+        accent = QColor(COLORS[self.state])
+        radius = c - 8
+        painter.setPen(QPen(QColor("#2a3040"), 4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QRectF(c - radius, c - radius, 2 * radius, 2 * radius))
+        rect = QRectF(c - radius, c - radius, 2 * radius, 2 * radius)
+
+        def arc(start_deg, span_deg, width, color=accent):
+            pen = QPen(color, width)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(rect, int(-start_deg * 16), int(-span_deg * 16))
+
+        if self.state == "ready":
+            arc(t * 25, 250 + 20 * math.sin(t * 1.3), 4)
+        elif self.state == "listening":
+            pulse = 0.5 + 0.5 * math.sin(t * 6)
+            arc(0, 360, 4 + 3 * pulse)
+            glow = QColor(accent)
+            glow.setAlpha(int(40 + 60 * pulse))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(glow)
+            r = radius * (0.35 + 0.2 * pulse)
+            painter.drawEllipse(QRectF(c - r, c - r, 2 * r, 2 * r))
+        elif self.state == "thinking":
+            arc(t * 220, 80, 5)
+            arc(-t * 150 + 120, 60, 4, QColor("#8f6fcf"))
+            arc(t * 90 + 240, 40, 3, QColor("#e0b8ff"))
+        elif self.state == "speaking":
+            arc(0, 360, 3)
+            painter.setPen(QPen(accent, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            bars = 18
+            for i in range(bars):
+                angle = 2 * math.pi * i / bars
+                level = 0.5 + 0.5 * math.sin(t * 9 + i * 1.7) * math.sin(t * 3.1 + i)
+                inner = radius * 0.28
+                outer = inner + radius * 0.55 * level
+                painter.drawLine(int(c + inner * math.cos(angle)), int(c + inner * math.sin(angle)),
+                                 int(c + outer * math.cos(angle)), int(c + outer * math.sin(angle)))
+        else:
+            arc(0, 360, 2)
+        if self.state in ("ready", "thinking", "offline"):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            r = 4 + (1.5 * math.sin(t * 2) if self.state == "ready" else 0)
+            painter.drawEllipse(QRectF(c - r, c - r, 2 * r, 2 * r))
+        painter.end()
+
+
+def chip(text, color):
+    label = QLabel(text)
+    label.setStyleSheet("color: %s; background: #1b2030; border: 1px solid %s; border-radius: 9px; "
+                        "padding: 2px 9px; font-size: 11px; font-weight: bold; letter-spacing: 1px;" % (color, color))
+    return label
+
+
+class HudHeader(QWidget):
+    """The ring, a title, and two chips: current state and the model in use."""
+
+    def __init__(self, model, title="JazAI Chat", parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.ring = StatusRing()
+        row.addWidget(self.ring)
+        column = QVBoxLayout()
+        self.title = QLabel(title)
+        self.title.setStyleSheet("font-size: 24px; font-weight: bold;")
+        chips = QHBoxLayout()
+        self.state_chip = chip(LABELS["ready"], COLORS["ready"])
+        self.model_chip = chip(str(model).upper(), "#7a869a")
+        chips.addWidget(self.state_chip)
+        chips.addWidget(self.model_chip)
+        chips.addStretch(1)
+        column.addWidget(self.title)
+        column.addLayout(chips)
+        row.addLayout(column, 1)
+        self._token = 0
+
+    @property
+    def state(self):
+        return self.ring.state
+
+    def set_state(self, value):
+        self._token += 1
+        if value not in STATES:
+            value = "ready"
+        self.ring.set_state(value)
+        color = COLORS[value]
+        self.state_chip.setText(LABELS[value])
+        self.state_chip.setStyleSheet(
+            "color: %s; background: #1b2030; border: 1px solid %s; border-radius: 9px; "
+            "padding: 2px 9px; font-size: 11px; font-weight: bold; letter-spacing: 1px;" % (color, color))
+
+    def set_model(self, model):
+        self.model_chip.setText(str(model).upper())
+
+    def speaking_for(self, text):
+        """Show 'speaking' for about as long as the reply takes to say, unless something else happens first."""
+        self.set_state("speaking")
+        token = self._token
+
+        def back():
+            if self._token == token:
+                self.set_state("ready")
+
+        QTimer.singleShot(int(speaking_seconds(text) * 1000), back)

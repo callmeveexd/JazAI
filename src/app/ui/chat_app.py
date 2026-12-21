@@ -40,6 +40,7 @@ from app.core import updater
 from app.core import persona
 from app.core import companion
 from app.ui.brain_view import BrainPage
+from app.ui.hud import HudHeader
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -432,8 +433,7 @@ class JazAIWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
 
-        title = QLabel("JazAI Chat")
-        title.setStyleSheet("font-size: 24px; font-weight: bold;")
+        self.hud = HudHeader(self.engine.model)
 
         self.observation_button = QPushButton()
         self.observation_button.setCheckable(True)
@@ -476,7 +476,7 @@ class JazAIWindow(QMainWindow):
         input_row.addWidget(self.talk_button, 1)
         input_row.addWidget(self.stop_voice_button, 1)
 
-        layout.addWidget(title)
+        layout.addWidget(self.hud)
         self.update_release = None
         self.update_banner = QWidget()
         banner_row = QHBoxLayout(self.update_banner)
@@ -727,6 +727,7 @@ class JazAIWindow(QMainWindow):
 
     def model_switched(self, result):
         self.engine.model = result["model"]
+        self.hud.set_model(self.engine.model)
         self.set_model_busy(False, "Current model: " + self.engine.model)
         if result.get("changed"):
             QMessageBox.information(
@@ -861,6 +862,7 @@ class JazAIWindow(QMainWindow):
         self.chat_display.append("<i>JazAI is thinking...</i>")
         self.send_button.setEnabled(False)
 
+        self.set_hud("thinking")
         self.worker = ChatWorker(self.engine, message)
         self.worker.completed.connect(self.show_answer)
         self.worker.failed.connect(self.show_error)
@@ -889,6 +891,7 @@ class JazAIWindow(QMainWindow):
 
         self.send_button.setEnabled(True)
         self.chat_input.setFocus()
+        self.set_hud("ready")
         self.speak_reply(answer)
         self.refresh_brain_soon()
 
@@ -907,6 +910,12 @@ class JazAIWindow(QMainWindow):
         )
 
         self.send_button.setEnabled(True)
+        self.set_hud("ready")
+
+    def set_hud(self, state):
+        hud = getattr(self, "hud", None)
+        if hud is not None:
+            hud.set_state(state)
 
     # ---- voice: push-to-talk and spoken replies ----
     def run_voice_task(self, function, on_done=None, on_fail=None):
@@ -950,6 +959,7 @@ class JazAIWindow(QMainWindow):
             return
         self.voice_listening = True
         self.talk_button.setText("Listening...")
+        self.set_hud("listening")
         self.voice_begin_worker = self.run_voice_task(
             lambda _progress: voice_client.start_listening(), None, self.voice_failed
         )
@@ -960,6 +970,7 @@ class JazAIWindow(QMainWindow):
         self.voice_listening = False
         self.talk_button.setEnabled(False)
         self.talk_button.setText("Working...")
+        self.set_hud("thinking")
         begin = self.voice_begin_worker
 
         def stop(_progress):
@@ -974,18 +985,21 @@ class JazAIWindow(QMainWindow):
         self.talk_button.setText("Hold to talk")
         text = (text or "").strip()
         if not text:
+            self.set_hud("ready")
             return
         self.chat_input.setText(text)
         self.send_message()
 
     def voice_failed(self, error):
         self.voice_listening = False
+        self.set_hud("ready")
         self.talk_button.setEnabled(self.voice_ready)
         self.talk_button.setText("Hold to talk" if self.voice_ready else "Voice unavailable")
         safe = error.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         self.chat_display.append("<i style='color:#aaaaaa'>Voice: " + safe + "</i>")
 
     def stop_voice(self):
+        self.set_hud("ready")
         if self.voice_ready:
             self.run_voice_task(lambda _progress: voice_client.stop_speaking(), None, lambda e: print("Voice:", e))
 
@@ -996,6 +1010,7 @@ class JazAIWindow(QMainWindow):
         if not self.voice_ready or not voice_client.load_settings()["speak_replies"]:
             return
         self.run_voice_task(lambda _progress: voice_client.speak(answer), None, lambda e: print("Voice:", e))
+        self.hud.speaking_for(answer)
 
     def add_voice_controls(self, layout):
         from PySide6.QtWidgets import QCheckBox
@@ -1275,6 +1290,7 @@ class JazAIWindow(QMainWindow):
         self.say("You (companion)", "#79b8ff", text)
         self.chat_display.append("<i>JazAI is thinking...</i>")
         self.send_button.setEnabled(False)
+        self.set_hud("thinking")
         self.worker = ChatWorker(self.engine, text)
 
         def done(answer):
