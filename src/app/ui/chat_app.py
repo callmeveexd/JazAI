@@ -35,6 +35,7 @@ from app.core.engine import JazAIEngine
 from app.core.model_settings import load_model
 from app.core import voice_client
 from app.core import commands
+from app.core import updater
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -413,6 +414,7 @@ class JazAIWindow(QMainWindow):
         self.change_page(0)
         self.update_observation_button()
         self.start_voice_in_background()
+        self.check_for_update()
 
     def create_chat_page(self):
         page = QWidget()
@@ -463,6 +465,22 @@ class JazAIWindow(QMainWindow):
         input_row.addWidget(self.stop_voice_button, 1)
 
         layout.addWidget(title)
+        self.update_release = None
+        self.update_banner = QWidget()
+        banner_row = QHBoxLayout(self.update_banner)
+        banner_row.setContentsMargins(0, 0, 0, 0)
+        self.update_banner_label = QLabel("")
+        self.update_banner_label.setStyleSheet("background: #3a3320; color: #f0d98a; padding: 10px; border-radius: 7px;")
+        self.update_banner_notes = QPushButton("What's new")
+        self.update_banner_notes.clicked.connect(self.show_update_notes)
+        self.update_banner_button = QPushButton("Update now")
+        self.update_banner_button.clicked.connect(self.start_update)
+        banner_row.addWidget(self.update_banner_label, 5)
+        banner_row.addWidget(self.update_banner_notes, 1)
+        banner_row.addWidget(self.update_banner_button, 1)
+        self.update_banner.hide()
+
+        layout.addWidget(self.update_banner)
         layout.addWidget(self.observation_button)
         layout.addWidget(self.chat_display)
         layout.addLayout(input_row)
@@ -749,6 +767,7 @@ class JazAIWindow(QMainWindow):
         self.add_model_controls(layout)
         self.add_voice_controls(layout)
         self.add_command_controls(layout)
+        self.add_update_controls(layout)
         layout.addStretch()
 
         self.pages.addWidget(page)
@@ -1065,6 +1084,122 @@ class JazAIWindow(QMainWindow):
     def forget_command_approvals(self):
         commands.save_approved(set())
         QMessageBox.information(self, "Approvals cleared", "JazAI will ask again before running each action.")
+
+    # ---- updates ----
+    def check_for_update(self, force=False):
+        if not updater.installed_layout():
+            self.set_update_status("Updates apply to the installed copy of JazAI. This is a development folder.")
+            return
+        self.set_update_status("Checking for updates...")
+        self.run_voice_task(
+            lambda _progress: updater.check_latest(force=force),
+            self.update_checked,
+            lambda error: self.set_update_status("Could not check for updates: " + error),
+        )
+
+    def update_checked(self, result):
+        release, message = result
+        self.update_release = release
+        if release is not None:
+            self.update_banner_label.setText("JazAI " + release.version + " is available (you have " + updater.current_version() + ").")
+            self.update_banner.show()
+        else:
+            self.update_banner.hide()
+        self.update_now_button.setEnabled(release is not None)
+        self.set_update_status(message or ("JazAI " + updater.current_version() + " is up to date."))
+
+    def set_update_status(self, text):
+        label = getattr(self, "update_status_label", None)
+        if label is not None:
+            label.setText(text)
+
+    def show_update_notes(self):
+        if self.update_release is None:
+            return
+        from PySide6.QtCore import Qt
+        box = QMessageBox(self)
+        box.setWindowTitle("What's new in " + self.update_release.version)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(self.update_release.notes or "No release notes were provided.")
+        box.exec()
+
+    def set_update_buttons(self, enabled):
+        for button in (self.update_banner_button, self.update_now_button, self.rollback_button, self.check_update_button):
+            button.setEnabled(enabled)
+
+    def start_update(self):
+        release = self.update_release
+        if release is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Update JazAI?",
+            "JazAI will download version " + release.version + ", check it against its published checksum, "
+            "then close and reopen itself. Your memory, settings and models are not touched, and you can roll back afterwards.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.set_update_buttons(False)
+        self.set_update_status("Downloading JazAI " + release.version + "...")
+        worker = self.run_voice_task(
+            lambda progress: updater.stage_update(release, progress=progress) and True,
+            self.update_staged,
+            self.update_failed,
+        )
+        worker.progress.connect(self.set_update_status)
+
+    def update_staged(self, _ok):
+        self.set_update_status("Restarting to finish the update...")
+        try:
+            updater.launch_swap("apply")
+        except Exception as error:
+            self.update_failed(str(error))
+            return
+        self.close()
+
+    def update_failed(self, error):
+        self.set_update_buttons(True)
+        self.set_update_status("Update failed: " + error + " JazAI was not changed.")
+        QMessageBox.warning(self, "Update failed", error + "\n\nJazAI was not changed.")
+
+    def start_rollback(self):
+        answer = QMessageBox.question(
+            self,
+            "Go back to the previous version?",
+            "JazAI will close and reopen on the version you had before the last update.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            updater.launch_swap("rollback")
+        except Exception as error:
+            self.update_failed(str(error))
+            return
+        self.close()
+
+    def add_update_controls(self, layout):
+        heading = QLabel("Updates")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        layout.addWidget(heading)
+        layout.addWidget(QLabel("Version: " + updater.current_version()))
+        self.update_status_label = QLabel("")
+        self.update_status_label.setWordWrap(True)
+        layout.addWidget(self.update_status_label)
+        self.check_update_button = QPushButton("Check for updates")
+        self.check_update_button.clicked.connect(lambda: self.check_for_update(force=True))
+        self.update_now_button = QPushButton("Update now")
+        self.update_now_button.setEnabled(False)
+        self.update_now_button.clicked.connect(self.start_update)
+        self.rollback_button = QPushButton("Go back to the previous version")
+        self.rollback_button.setEnabled(updater.previous_available())
+        self.rollback_button.clicked.connect(self.start_rollback)
+        layout.addWidget(self.check_update_button)
+        layout.addWidget(self.update_now_button)
+        layout.addWidget(self.rollback_button)
 
     def check_services(self):
         checks = [
