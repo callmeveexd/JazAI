@@ -1,10 +1,10 @@
 {
   "app": {
     "repo": "callmeveexd/JazAI",
-    "version": "0.1.8",
-    "url": "https://github.com/callmeveexd/JazAI/releases/download/v0.1.8/JazAI-0.1.8.zip",
-    "file": "JazAI-0.1.8.zip",
-    "sha256": "1770c2d5d7655f7a3489f972c56b69202bfb67f64656af99dc373bd6810b5957",
+    "version": "0.1.9",
+    "url": "https://github.com/callmeveexd/JazAI/releases/download/v0.1.9/JazAI-0.1.9.zip",
+    "file": "JazAI-0.1.9.zip",
+    "sha256": "cb798b1df473ae463c425f86471501173bc5c275e6d0f1fce616b6333604ff07",
     "note": "Pinned to a release. Update this block (version, url, file, sha256) when a new release is built."
   },
   "python": {
