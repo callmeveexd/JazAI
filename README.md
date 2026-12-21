@@ -12,7 +12,9 @@ A private AI assistant that runs on your own Windows PC. It chats using a local 
 - **Knowledge Library**: search offline knowledge, search the Kiwix catalog, and import `.zim` archives. See [docs/knowledge-library.md](docs/knowledge-library.md).
 - **Model advisor**: checks your computer's memory, graphics card and disk, recommends a `qwen3.5` model that fits, and lets you switch models from Settings. JazAI asks before downloading anything. See [docs/model-advisor.md](docs/model-advisor.md).
 - **Setup program (early version)**: installs the app, its Python environment and the model, with Repair, Update, Backup, Restore, Diagnostics and Uninstall. Every download is checked against a pinned checksum. Tested on one computer so far. See [setup/README.md](setup/README.md).
-- **Brain map**: a 3D map of what JazAI remembers, drawn from the local memory service, with the chat laid over it. Drag to rotate. It opens the brain in use, and other brains can be ticked to view them together (view only, nothing is changed). See [docs/brain.md](docs/brain.md).
+- **Brain map**: a 3D map of what JazAI remembers, drawn from the local memory service, with the chat laid over it. Drag to rotate. It opens the brain in use, and other brains can be ticked to view them together (view only, nothing is changed). Search it, filter it, read a memory in full, and shift-click two memories to trace the path between them. See [docs/brain.md](docs/brain.md) and [docs/brain-explore.md](docs/brain-explore.md).
+- **Status ring and orb**: the Chat page shows whether JazAI is online, listening, thinking or speaking, and which model it is using. Switch the ring for an animated orb, or pop the orb out as its own always-on-top desktop window that captions each reply. See [docs/hud.md](docs/hud.md) and [docs/sprite.md](docs/sprite.md).
+- **Companion link (PC side)**: a small device can connect over Wi-Fi and use JazAI as its brain. It is off by default, stays on your computer unless you allow your network, and pairs with a 6-digit code the device shows. A simulator on your PC stands in for a real board. No board firmware exists yet. See [docs/companion.md](docs/companion.md).
 - **Voice** (optional): push-to-talk and spoken replies. Speech recognition and speech output run on your computer. See [docs/voice.md](docs/voice.md).
 - **Safe commands** (typed or spoken): open apps, folders and websites from a list you control, time and date, timers, volume and media keys. The first use of each action asks you, and everything it runs is logged. See [docs/commands.md](docs/commands.md).
 - **Personality**: choose the assistant's name (it also works as a wake word for commands), what it calls you, and a speaking style. See [docs/personality.md](docs/personality.md).
@@ -52,10 +54,10 @@ py src\app\ui\chat_app.py
 
 | Page | What it does |
 | --- | --- |
-| Chat | Talk to JazAI. The lock button turns conversation saving on or off. |
-| Brain | A 3D map of JazAI's memories with the chat over it. Tick other brains to view them together. |
+| Chat | Talk to JazAI. The ring (or orb) shows what it is doing. The lock button turns conversation saving on or off. |
+| Brain | A 3D map of JazAI's memories with the chat over it. Search, filter, inspect and trace paths. Tick other brains to view them together. |
 | System Monitor | Shows whether Ollama and Hindsight are online. |
-| Settings | Model, voice, commands, personality and updates. |
+| Settings | Model, voice, commands, personality, companion and updates. |
 | Knowledge Library | Search offline knowledge, search the Kiwix catalog, import a `.zim` file. |
 
 ## Knowledge Library
@@ -91,7 +93,9 @@ py -m unittest discover -s tests
 
 These are goals, in rough order. None of them is finished yet.
 
-- [ ] **ESP32 companion.** A small round ESP32 board with a screen, microphone and speaker, showing an animated JazAI mascot. The board connects over Wi-Fi to JazAI running on your PC. The PC does the listening, thinking and speaking, and the board is the face. The first target is a round ESP32-S3 board such as the Waveshare ESP32-S3 Touch AMOLED 1.75".
+- [ ] **ESP32 companion firmware.** The PC side and a simulator are done (see above). Still to do: firmware for a round ESP32 board with a screen, microphone and speaker, so a real device shows the orb and talks through JazAI. The first target is a round ESP32-S3 board such as the Waveshare ESP32-S3 Touch AMOLED 1.75".
+- [ ] **Reminders and calendar.** "Remind me to..." with spoken alerts, then reading your calendar (only with your permission).
+- [ ] **Website teardown.** Ask JazAI how a public web page is built and get a short write-up.
 - [ ] **Code-signed installer.** So Windows SmartScreen stops warning on the installer.
 - [ ] **Copy memories between brains.** Today other brains can only be viewed together; copying would be a separate step that asks first.
 
