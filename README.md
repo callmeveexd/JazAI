@@ -2,7 +2,7 @@
 
 A private AI assistant that runs on your own Windows PC. It chats using a local model, remembers things only when you allow it, and can search an offline knowledge library.
 
-> **Status:** early public release. Everything under **Available now** works from source today. Everything under **Planned** is on the roadmap and is **not built yet**.
+> **Status:** early public release. Everything under **Available now** works today. Everything under **Planned** is on the roadmap and is **not built yet**.
 
 ## Available now
 
@@ -12,11 +12,19 @@ A private AI assistant that runs on your own Windows PC. It chats using a local 
 - **Knowledge Library**: search offline knowledge, search the Kiwix catalog, and import `.zim` archives. See [docs/knowledge-library.md](docs/knowledge-library.md).
 - **Model advisor**: checks your computer's memory, graphics card and disk, recommends a `qwen3.5` model that fits, and lets you switch models from Settings. JazAI asks before downloading anything. See [docs/model-advisor.md](docs/model-advisor.md).
 - **Setup program (early version)**: installs the app, its Python environment and the model, with Repair, Update, Backup, Restore, Diagnostics and Uninstall. Every download is checked against a pinned checksum. Tested on one computer so far. See [setup/README.md](setup/README.md).
-- **Desktop app** with five pages: Chat, Brain Viewer, System Monitor, Settings and Knowledge Library.
+- **Brain map**: a 3D map of what JazAI remembers, drawn from the local memory service, with the chat laid over it. Drag to rotate. It opens the brain in use, and other brains can be ticked to view them together (view only, nothing is changed). See [docs/brain.md](docs/brain.md).
+- **Voice** (optional): push-to-talk and spoken replies. Speech recognition and speech output run on your computer. See [docs/voice.md](docs/voice.md).
+- **Safe commands** (typed or spoken): open apps, folders and websites from a list you control, time and date, timers, volume and media keys. The first use of each action asks you, and everything it runs is logged. See [docs/commands.md](docs/commands.md).
+- **Personality**: choose the assistant's name (it also works as a wake word for commands), what it calls you, and a speaking style. See [docs/personality.md](docs/personality.md).
+- **Self-update**: JazAI tells you when a new release is on GitHub and updates itself when you click **Update now**. Downloads are checksum-verified and you can go back to the previous version. See [docs/updates.md](docs/updates.md).
+- **One-file installer**: `JazAI-Setup-X.Y.Z.exe` on the [Releases page](https://github.com/callmeveexd/JazAI/releases). It is not code-signed yet, so Windows SmartScreen may warn on first run. The default model is `qwen3.5:2b`; larger ones can be chosen in Settings.
+- **Desktop app** with five pages: Chat, Brain, System Monitor, Settings and Knowledge Library.
 
 ## Quick start
 
-You need Windows 10 or later, [Python 3.14](https://www.python.org/downloads/), [Git](https://git-scm.com/downloads) and [Ollama](https://ollama.com/download).
+The easiest way is the installer: download `JazAI-Setup-X.Y.Z.exe` from the [Releases page](https://github.com/callmeveexd/JazAI/releases) and run it.
+
+To run from source instead, you need Windows 10 or later, [Python 3.14](https://www.python.org/downloads/), [Git](https://git-scm.com/downloads) and [Ollama](https://ollama.com/download).
 
 Open PowerShell and run:
 
@@ -45,9 +53,9 @@ py src\app\ui\chat_app.py
 | Page | What it does |
 | --- | --- |
 | Chat | Talk to JazAI. The lock button turns conversation saving on or off. |
-| Brain Viewer | Shows the optional Brain Dashboard if you run it. |
-| System Monitor | Shows whether Ollama, Hindsight and the dashboard are online. |
-| Settings | Shows the current model, memory and service settings. |
+| Brain | A 3D map of JazAI's memories with the chat over it. Tick other brains to view them together. |
+| System Monitor | Shows whether Ollama and Hindsight are online. |
+| Settings | Model, voice, commands, personality and updates. |
 | Knowledge Library | Search offline knowledge, search the Kiwix catalog, import a `.zim` file. |
 
 ## Knowledge Library
@@ -69,6 +77,8 @@ The Knowledge Library is a local search database. JazAI adds the most relevant p
 - The model and the memory service run on your computer.
 - With the Observation Lock on, new messages are not saved. Memory that already exists can still be used to answer.
 - The only network request the Knowledge Library makes on its own is the Kiwix catalog search, and only when you click the button.
+- JazAI checks GitHub for a new release when it starts (nothing about you is sent) and downloads one only when you click **Update now**.
+- Voice runs on your computer. Setup downloads the speech models once; after that no audio leaves your PC.
 
 ## Run the tests
 
@@ -81,10 +91,9 @@ py -m unittest discover -s tests
 
 These are goals, in rough order. None of them is finished yet.
 
-- [ ] **One installer (.exe).** A single Windows installer so the commands above are no longer needed. An early version that runs from PowerShell is in [setup/](setup/); the single .exe is not built yet.
-- [ ] **Voice.** Speak to JazAI and hear it answer, using speech recognition and speech output that run locally.
-- [ ] **Voice and text commands.** JazAI can run actions on your computer when you ask. Planned safeguards: only actions from an approved list, a confirmation prompt before anything that changes or deletes data, and a log of everything it ran.
 - [ ] **ESP32 companion.** A small round ESP32 board with a screen, microphone and speaker, showing an animated JazAI mascot. The board connects over Wi-Fi to JazAI running on your PC. The PC does the listening, thinking and speaking, and the board is the face. The first target is a round ESP32-S3 board such as the Waveshare ESP32-S3 Touch AMOLED 1.75".
+- [ ] **Code-signed installer.** So Windows SmartScreen stops warning on the installer.
+- [ ] **Copy memories between brains.** Today other brains can only be viewed together; copying would be a separate step that asks first.
 
 ## License
 
