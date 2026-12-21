@@ -40,6 +40,7 @@ from app.core import updater
 from app.core import persona
 from app.core import companion
 from app.core import reminders
+from app.core import teardown
 from datetime import datetime
 from app.ui.brain_view import BrainPage
 from app.ui.hud import HudHeader
@@ -1090,6 +1091,9 @@ class JazAIWindow(QMainWindow):
         reminder = reminders.parse(message, datetime.now(), self.engine.persona_settings["name"])
         if reminder is not None:
             return self.handle_reminder(message, reminder)
+        site = teardown.parse(message)
+        if site is not None:
+            return self.handle_teardown(message, site)
         action = commands.parse(message, commands.load_targets(), self.engine.persona_settings["name"])
         if action is None:
             return False
@@ -1135,6 +1139,56 @@ class JazAIWindow(QMainWindow):
         self.say("JazAI", "#8fd694", reply)
         self.speak_reply(reply)
         return True
+
+    def handle_teardown(self, message, url):
+        """"How is example.com built?": reads that one public page (asking first for each new site)."""
+        from urllib.parse import urlparse
+        self.say("You", "#79b8ff", message)
+        host = urlparse(url).hostname or url
+        key = "teardown:" + host.lower()
+        if getattr(self, "teardown_busy", False):
+            reply = "I am still looking at another website. Ask again in a moment."
+        else:
+            approved = commands.load_approved()
+            allowed = True
+            if key not in approved:
+                answer = QMessageBox.question(
+                    self, "Allow this action?",
+                    "JazAI wants to read the public web page " + url + " to see how it is built.\n\n"
+                    "It downloads that one page (never runs its scripts or signs in) and only from the public internet. "
+                    "If you choose Yes, JazAI remembers this website and will look at it next time without asking.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if answer == QMessageBox.Yes:
+                    approved.add(key)
+                    commands.save_approved(approved)
+                else:
+                    allowed = False
+            if not allowed:
+                reply = "Okay, I will not open that website."
+                commands.log({"action": key, "text": message, "outcome": "declined"})
+            else:
+                self.teardown_busy = True
+                commands.log({"action": key, "text": message, "outcome": "started"})
+                self.set_hud("thinking")
+                self.run_voice_task(lambda _progress: teardown.teardown(url), self.teardown_done, self.teardown_failed)
+                reply = "Looking at " + host + "..."
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        return True
+
+    def teardown_done(self, text):
+        self.teardown_busy = False
+        self.set_hud("ready")
+        self.say("JazAI", "#8fd694", text)
+        self.hud.say(text.split("\n")[0])
+        self.speak_reply(" ".join(text.split("\n")[:3]))
+
+    def teardown_failed(self, error):
+        self.teardown_busy = False
+        self.set_hud("ready")
+        text = str(error) or "I could not look at that website."
+        self.say("JazAI", "#8fd694", text)
+        self.speak_reply(text)
 
     def handle_reminder(self, message, request):
         self.say("You", "#79b8ff", message)
