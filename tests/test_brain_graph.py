@@ -73,7 +73,7 @@ class Layout(unittest.TestCase):
         lay.settle(200)
         pos = lay.positions()
         self.assertEqual(len(pos), 60)
-        self.assertTrue(all(abs(x) < 1e5 and abs(y) < 1e5 for x, y in pos.values()))
+        self.assertTrue(all(all(abs(c) < 1e5 for c in p) for p in pos.values()))
         lay2 = bg.ForceLayout(m["nodes"], m["edges"], previous=pos)
         self.assertEqual(lay2.positions()["a:n0"], pos["a:n0"])
 
@@ -83,9 +83,9 @@ class Layout(unittest.TestCase):
 
     def test_no_overlap_collapse(self):
         nodes = [{"key": "a:%d" % i, "bank": "a"} for i in range(5)]
-        lay = bg.ForceLayout(nodes, [], previous={n["key"]: (0.0, 0.0) for n in nodes})
+        lay = bg.ForceLayout(nodes, [], previous={n["key"]: (0.0, 0.0, 0.0) for n in nodes})
         lay.settle(50)
-        self.assertGreater(len({(round(x, 2), round(y, 2)) for x, y in lay.positions().values()}), 1)
+        self.assertGreater(len({tuple(round(c, 2) for c in p) for p in lay.positions().values()}), 1)
 
 
 class Api(unittest.TestCase):

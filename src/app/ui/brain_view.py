@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QTextEdit, QVBoxLayout, QWidget)
 
@@ -24,6 +24,7 @@ def _color(value, fallback="#42a5f5", alpha=255):
 
 
 class BrainMapView(QWidget):
+    """3D memory map: software-projected (no OpenGL needed), drag to rotate."""
     selection_changed = Signal(str)
 
     def __init__(self, parent=None):
@@ -32,21 +33,28 @@ class BrainMapView(QWidget):
         self.setMinimumSize(300, 240)
         self.nodes, self.edges, self.banks = [], [], []
         self.bank_color = {}
+        self.by_key = {}
         self.layout = None
         self.pos = {}
         self.degree = {}
         self.neighbors = {}
-        self.scale, self.pan = 1.0, QPointF(0, 0)
-        self.user_moved = False
+        self.center = (0.0, 0.0, 0.0)
+        self.extent = 100.0
+        self.yaw, self.pitch = 0.6, -0.35
+        self.zoom = 1.0
+        self.pan = QPointF(0, 0)
+        self.auto_rotate = True
         self.hover = None
         self.selected = None
         self.show_time_links = False
         self.inset_right = 0
         self.message = "Loading the brain..."
+        self.proj = {}
         self._drag = None
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
+        self.timer.start()
 
     # ---- data
     def set_message(self, text):
@@ -73,78 +81,92 @@ class BrainMapView(QWidget):
         self.selected = self.hover = None
         self.message = "" if self.nodes else (
             "No memories in this brain yet. Chat with JazAI and what it keeps will appear here.")
-        if not previous or not self.user_moved:
-            self.fit()
-        self.timer.start()
+        self._measure()
         self.update()
 
     def set_time_links(self, on):
         self.show_time_links = on
         self.update()
 
-    def _tick(self):
-        if self.layout is None or not self.layout.step():
-            self.timer.stop()
-            return
-        self.pos = self.layout.positions()
-        if not self.user_moved:
-            self.fit()
-        self.update()
+    def set_auto_rotate(self, on):
+        self.auto_rotate = on
 
-    # ---- view
-    def fit(self):
+    def _measure(self):
         if not self.pos:
             return
-        xs = [p[0] for p in self.pos.values()]
-        ys = [p[1] for p in self.pos.values()]
-        w, h = max(1.0, max(xs) - min(xs)), max(1.0, max(ys) - min(ys))
-        left = 270
-        usable = max(200, self.width() - self.inset_right - left)
-        self.scale = max(0.05, min((usable - 60) / w, (self.height() - 100) / h, 5.0))
-        cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
-        self.pan = QPointF(left + usable / 2 - cx * self.scale, self.height() / 2 - cy * self.scale)
+        pts = list(self.pos.values())
+        n = len(pts)
+        self.center = (sum(p[0] for p in pts) / n, sum(p[1] for p in pts) / n, sum(p[2] for p in pts) / n)
+        self.extent = max(40.0, max(math.dist(p, self.center) for p in pts))
 
-    def to_screen(self, p):
-        return QPointF(p[0] * self.scale + self.pan.x(), p[1] * self.scale + self.pan.y())
+    def _tick(self):
+        moved = False
+        if self.layout is not None and self.layout.step():
+            self.pos = self.layout.positions()
+            self._measure()
+            moved = True
+        if self.auto_rotate and self.nodes and self._drag is None and self.isVisible():
+            self.yaw += 0.006
+            moved = True
+        if moved and self.isVisible():
+            self.update()
+
+    # ---- projection
+    def reset_view(self):
+        self.yaw, self.pitch, self.zoom, self.pan = 0.6, -0.35, 1.0, QPointF(0, 0)
+        self.update()
 
     def radius(self, key):
-        return min(15.0, 5.0 + 1.6 * math.sqrt(self.degree.get(key, 0)))
+        return min(13.0, 5.0 + 1.5 * math.sqrt(self.degree.get(key, 0)))
+
+    def project_all(self):
+        left = 270
+        usable_w = max(200, self.width() - self.inset_right - left)
+        base = min(usable_w, self.height()) / (1.7 * self.extent) * self.zoom
+        cx0 = left + usable_w / 2 + self.pan.x()
+        cy0 = self.height() / 2 + self.pan.y()
+        cam = self.extent * 4.0
+        cyaw, syaw, cp, sp = math.cos(self.yaw), math.sin(self.yaw), math.cos(self.pitch), math.sin(self.pitch)
+        ox, oy, oz = self.center
+        out = {}
+        for key, (x, y, z) in self.pos.items():
+            x, y, z = x - ox, y - oy, z - oz
+            x, z = x * cyaw + z * syaw, -x * syaw + z * cyaw
+            y, z = y * cp - z * sp, y * sp + z * cp
+            f = cam / max(1.0, cam - z)
+            depth = (z / self.extent + 1.0) / 2.0   # 0 = far, 1 = near (roughly)
+            out[key] = (cx0 + x * base * f, cy0 + y * base * f, f, max(0.0, min(1.0, depth)))
+        self.proj = out
+        return out
 
     def node_at(self, point):
-        best, best_d = None, 1e9
-        for key, p in self.pos.items():
-            s = self.to_screen(p)
-            d = math.hypot(s.x() - point.x(), s.y() - point.y())
-            if d <= self.radius(key) + 4 and d < best_d:
-                best, best_d = key, d
+        best, best_d, best_depth = None, 1e9, -1
+        for key, (sx, sy, f, depth) in self.proj.items():
+            d = math.hypot(sx - point.x(), sy - point.y())
+            if d <= self.radius(key) * f + 4 and (depth > best_depth or (abs(depth - best_depth) < 0.02 and d < best_d)):
+                best, best_d, best_depth = key, d, depth
         return best
 
-    def resizeEvent(self, event):
-        if not self.user_moved:
-            self.fit()
-        super().resizeEvent(event)
-
+    # ---- input
     def wheelEvent(self, event):
-        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-        point = event.position()
-        before = QPointF((point.x() - self.pan.x()) / self.scale, (point.y() - self.pan.y()) / self.scale)
-        self.scale = max(0.05, min(8.0, self.scale * factor))
-        self.pan = QPointF(point.x() - before.x() * self.scale, point.y() - before.y() * self.scale)
-        self.user_moved = True
+        self.zoom = max(0.25, min(8.0, self.zoom * (1.12 if event.angleDelta().y() > 0 else 1 / 1.12)))
         self.update()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag = (event.position(), QPointF(self.pan), False)
+        if event.button() in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+            self._drag = (event.position(), event.button(), self.yaw, self.pitch, QPointF(self.pan), False)
 
     def mouseMoveEvent(self, event):
-        if self._drag and event.buttons() & Qt.LeftButton:
-            start, pan0, _ = self._drag
+        if self._drag:
+            start, button, yaw0, pitch0, pan0, _ = self._drag
             delta = event.position() - start
             if abs(delta.x()) + abs(delta.y()) > 4:
-                self._drag = (start, pan0, True)
-                self.pan = QPointF(pan0.x() + delta.x(), pan0.y() + delta.y())
-                self.user_moved = True
+                self._drag = (start, button, yaw0, pitch0, pan0, True)
+                if button == Qt.LeftButton and not (event.modifiers() & Qt.ShiftModifier):
+                    self.yaw = yaw0 + delta.x() * 0.01
+                    self.pitch = max(-1.5, min(1.5, pitch0 + delta.y() * 0.01))
+                else:
+                    self.pan = QPointF(pan0.x() + delta.x(), pan0.y() + delta.y())
                 self.update()
             return
         key = self.node_at(event.position())
@@ -154,18 +176,17 @@ class BrainMapView(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self._drag:
-            moved = self._drag[2]
+        if self._drag:
+            moved = self._drag[5]
+            button = self._drag[1]
             self._drag = None
-            if not moved:
+            if not moved and button == Qt.LeftButton:
                 self.selected = self.node_at(event.position())
                 self.selection_changed.emit(self.selected or "")
                 self.update()
 
     def mouseDoubleClickEvent(self, event):
-        self.user_moved = False
-        self.fit()
-        self.update()
+        self.reset_view()
 
     # ---- drawing
     def node_color(self, node):
@@ -176,44 +197,54 @@ class BrainMapView(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#0f1218"))
-        if not self.nodes:
+        p.fillRect(self.rect(), QColor("#0b0e14"))
+        if not self.nodes or not self.pos:
             p.setPen(QColor("#8b93a7"))
             p.drawText(self.rect().adjusted(40, 0, -40, 0), Qt.AlignCenter | Qt.TextWordWrap, self.message)
             return
+        proj = self.project_all()
         focus = self.selected or self.hover
         near = (self.neighbors.get(focus, set()) | {focus}) if focus else None
         for e in self.edges:
             if e["type"] == "temporal" and not self.show_time_links:
                 continue
-            a, b = self.pos.get(e["a"]), self.pos.get(e["b"])
+            a, b = proj.get(e["a"]), proj.get(e["b"])
             if a is None or b is None:
                 continue
             lit = near is None or (e["a"] in near and e["b"] in near and focus in (e["a"], e["b"]))
             cross = e["type"] in ("same", "shared")
-            alpha = (150 if cross else 70) if lit else 12
+            fog = 0.35 + 0.65 * (a[3] + b[3]) / 2
+            alpha = int(((170 if cross else 85) if lit else 12) * fog)
             pen = QPen(_color(e["color"], "#7a8499", alpha), 2.0 if cross else 1.0)
             if cross:
                 pen.setStyle(Qt.DashLine)
             p.setPen(pen)
-            p.drawLine(self.to_screen(a), self.to_screen(b))
+            p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
         label_font = QFont(self.font())
         label_font.setPointSize(8)
-        for node in self.nodes:
-            key = node["key"]
-            c = self.to_screen(self.pos[key])
-            r = self.radius(key)
+        shaded = len(self.nodes) <= 500
+        for key in sorted(proj, key=lambda k: proj[k][3]):          # far to near
+            node = self.by_key[key]
+            sx, sy, f, depth = proj[key]
+            r = self.radius(key) * f
             dim = near is not None and key not in near
-            fill = self.node_color(node)
-            fill.setAlpha(60 if dim else 230)
+            base = self.node_color(node)
+            fog = 0.45 + 0.55 * depth
+            base.setAlpha(55 if dim else int(255 * fog))
             p.setPen(QPen(QColor("#ffffff") if key == focus else QColor(0, 0, 0, 0), 2))
-            p.setBrush(fill)
-            p.drawEllipse(c, r, r)
-            if not dim and (key == focus or self.scale > 1.6):
+            if shaded and not dim:
+                grad = QRadialGradient(QPointF(sx - r * 0.35, sy - r * 0.35), r * 1.4)
+                grad.setColorAt(0.0, base.lighter(170))
+                grad.setColorAt(1.0, base.darker(150))
+                p.setBrush(QBrush(grad))
+            else:
+                p.setBrush(base)
+            p.drawEllipse(QPointF(sx, sy), r, r)
+            if not dim and (key == focus or (self.zoom > 2.2 and depth > 0.5)):
                 p.setFont(label_font)
                 p.setPen(QColor("#cfd6e6"))
                 text = QFontMetrics(label_font).elidedText(node["label"], Qt.ElideRight, 150)
-                p.drawText(QPointF(c.x() + r + 4, c.y() + 4), text)
+                p.drawText(QPointF(sx + r + 4, sy + 4), text)
         if focus and focus in self.by_key:
             self._draw_card(p, self.by_key[focus])
 
@@ -229,7 +260,6 @@ class BrainMapView(QWidget):
         font = QFont(self.font())
         font.setPointSize(9)
         p.setFont(font)
-        box = QRectF(14, self.height() - 14, 360, 0)
         rect = QFontMetrics(font).boundingRect(0, 0, 340, 400, Qt.TextWordWrap, text)
         box = QRectF(14, self.height() - rect.height() - 34, 360, rect.height() + 20)
         p.setPen(QPen(QColor("#394252"), 1))
@@ -277,6 +307,10 @@ class BrainPage(QWidget):
         self.time_box = QCheckBox("Show time links")
         self.time_box.toggled.connect(self.view.set_time_links)
         pl.addWidget(self.time_box)
+        self.rotate_box = QCheckBox("Auto-rotate")
+        self.rotate_box.setChecked(True)
+        self.rotate_box.toggled.connect(self.view.set_auto_rotate)
+        pl.addWidget(self.rotate_box)
         self.status = QLabel("")
         self.status.setStyleSheet("color: #8b93a7; font-size: 12px;")
         self.status.setWordWrap(True)
@@ -317,10 +351,15 @@ class BrainPage(QWidget):
     def resizeEvent(self, event):
         self.view.setGeometry(self.rect())
         self.view.inset_right = 400 if self.chat_open else 0
-        self.picker.setGeometry(14, 14, 250, self.picker.sizeHint().height())
+        self.fit_picker()
         height = self.height() - 28 if self.chat_open else self.chat.sizeHint().height()
         self.chat.setGeometry(self.width() - 380 - 14, 14, 380, max(60, height))
         super().resizeEvent(event)
+
+    def fit_picker(self):
+        layout = self.picker.layout()
+        layout.activate()
+        self.picker.setGeometry(14, 14, 250, max(layout.sizeHint().height(), layout.minimumSize().height()) + 4)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -332,8 +371,6 @@ class BrainPage(QWidget):
             w.setVisible(self.chat_open)
         self.hide_button.setText("Hide" if self.chat_open else "Show chat")
         self.resizeEvent(None)
-        self.view.user_moved = False
-        self.view.fit()
         self.view.update()
 
     def _scroll_chat(self):
@@ -381,7 +418,7 @@ class BrainPage(QWidget):
         text = "%d memories" % len(merged["nodes"])
         if len(ordered) > 1:
             text += ", %d links between brains" % cross
-        self.status.setText(text + ". Scroll to zoom, drag to move, double-click to fit.")
+        self.status.setText(text + ". Drag to rotate, scroll to zoom, right-drag to move, double-click to reset.")
 
     def _failed(self, error):
         self.loading = False
@@ -410,8 +447,9 @@ class BrainPage(QWidget):
             box.setStyleSheet("QCheckBox { color: %s; }" % colors.get(bank["id"], "#e8eaf0"))
             box.toggled.connect(lambda on, b=bank["id"]: self._toggle(b, on))
             self.boxes_layout.addWidget(box)
-        self.picker.layout().activate()
-        self.picker.setGeometry(14, 14, 250, self.picker.sizeHint().height())
+        self.fit_picker()
+        QTimer.singleShot(0, self.fit_picker)
+        QTimer.singleShot(250, self.fit_picker)
 
     def _toggle(self, bank_id, on):
         (self.picked.add if on else self.picked.discard)(bank_id)

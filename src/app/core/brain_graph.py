@@ -153,10 +153,11 @@ def merge_graphs(graphs, max_cross=300):
 
 
 class ForceLayout:
-    """Small force-directed layout in pure Python (no numpy needed).
+    """Small force-directed layout in 3D, pure Python (no numpy needed).
 
-    Repulsion only looks at nearby memories (a grid), so a few hundred memories
-    stay smooth. Call step() repeatedly; alpha falls towards 0 as it settles."""
+    Repulsion only looks at nearby memories (a 3D grid), so a few hundred memories
+    stay smooth. Call step() repeatedly; alpha falls towards 0 as it settles.
+    Positions are (x, y, z)."""
 
     def __init__(self, nodes, edges, previous=None, seed=7):
         rng = random.Random(seed)
@@ -165,19 +166,20 @@ class ForceLayout:
         count = max(1, len(self.keys))
         self.k = 60.0
         banks = sorted({n["bank"] for n in nodes})
-        spread = self.k * math.sqrt(count) * 0.6
-        self.x, self.y = [], []
+        spread = self.k * count ** (1 / 3) * 1.2
+        self.x, self.y, self.z = [], [], []
         for n in nodes:
-            if previous and n["key"] in previous:
-                px, py = previous[n["key"]]
+            prev = previous.get(n["key"]) if previous else None
+            if prev is not None:
+                px, py, pz = (tuple(prev) + (0.0,))[:3] if len(prev) == 2 else prev
             else:
                 angle = 2 * math.pi * banks.index(n["bank"]) / max(1, len(banks))
-                cx = math.cos(angle) * spread * 0.5 if len(banks) > 1 else 0.0
-                cy = math.sin(angle) * spread * 0.5 if len(banks) > 1 else 0.0
+                cx = math.cos(angle) * spread * 0.6 if len(banks) > 1 else 0.0
+                cz = math.sin(angle) * spread * 0.6 if len(banks) > 1 else 0.0
                 px = cx + rng.uniform(-spread, spread) * 0.5
-                py = cy + rng.uniform(-spread, spread) * 0.5
-            self.x.append(px)
-            self.y.append(py)
+                py = rng.uniform(-spread, spread) * 0.5
+                pz = cz + rng.uniform(-spread, spread) * 0.5
+            self.x.append(px); self.y.append(py); self.z.append(pz)
         self.links = []
         self.degree = [0] * len(self.keys)
         for e in edges:
@@ -196,41 +198,43 @@ class ForceLayout:
             return False
         k = self.k
         cell = k * 2.5
+        x, y, z = self.x, self.y, self.z
         grid = {}
         for i in range(n):
-            grid.setdefault((int(self.x[i] // cell), int(self.y[i] // cell)), []).append(i)
-        dx, dy = [0.0] * n, [0.0] * n
-        for (gx, gy), members in grid.items():
+            grid.setdefault((int(x[i] // cell), int(y[i] // cell), int(z[i] // cell)), []).append(i)
+        dx, dy, dz = [0.0] * n, [0.0] * n, [0.0] * n
+        offsets = [(a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)]
+        for (gx, gy, gz), members in grid.items():
             near = []
-            for ox in (-1, 0, 1):
-                for oy in (-1, 0, 1):
-                    near.extend(grid.get((gx + ox, gy + oy), ()))
+            for ox, oy, oz in offsets:
+                near.extend(grid.get((gx + ox, gy + oy, gz + oz), ()))
             for i in members:
                 for j in near:
                     if j <= i:
                         continue
-                    vx, vy = self.x[i] - self.x[j], self.y[i] - self.y[j]
-                    d2 = vx * vx + vy * vy
+                    vx, vy, vz = x[i] - x[j], y[i] - y[j], z[i] - z[j]
+                    d2 = vx * vx + vy * vy + vz * vz
                     if d2 > cell * cell:
                         continue
                     if d2 < 0.01:
-                        vx, vy, d2 = random.uniform(-1, 1), random.uniform(-1, 1), 1.0
+                        vx, vy, vz, d2 = random.uniform(-1, 1), random.uniform(-1, 1), random.uniform(-1, 1), 1.0
                     force = k * k / d2
-                    dx[i] += vx * force; dy[i] += vy * force
-                    dx[j] -= vx * force; dy[j] -= vy * force
+                    dx[i] += vx * force; dy[i] += vy * force; dz[i] += vz * force
+                    dx[j] -= vx * force; dy[j] -= vy * force; dz[j] -= vz * force
         for i, j, pull in self.links:
-            vx, vy = self.x[i] - self.x[j], self.y[i] - self.y[j]
-            d = math.sqrt(vx * vx + vy * vy) or 0.1
+            vx, vy, vz = x[i] - x[j], y[i] - y[j], z[i] - z[j]
+            d = math.sqrt(vx * vx + vy * vy + vz * vz) or 0.1
             force = pull * d / k
-            dx[i] -= vx * force; dy[i] -= vy * force
-            dx[j] += vx * force; dy[j] += vy * force
+            dx[i] -= vx * force; dy[i] -= vy * force; dz[i] -= vz * force
+            dx[j] += vx * force; dy[j] += vy * force; dz[j] += vz * force
         limit = k * 0.6 * self.alpha + 0.5
         for i in range(n):
-            dx[i] -= self.x[i] * 0.01; dy[i] -= self.y[i] * 0.01  # gentle pull to the middle
-            d = math.sqrt(dx[i] * dx[i] + dy[i] * dy[i]) or 0.001
+            dx[i] -= x[i] * 0.01; dy[i] -= y[i] * 0.01; dz[i] -= z[i] * 0.01  # gentle pull to the middle
+            d = math.sqrt(dx[i] * dx[i] + dy[i] * dy[i] + dz[i] * dz[i]) or 0.001
             move = min(d, limit)
-            self.x[i] += dx[i] / d * move
-            self.y[i] += dy[i] / d * move
+            x[i] += dx[i] / d * move
+            y[i] += dy[i] / d * move
+            z[i] += dz[i] / d * move
         self.alpha *= 0.97
         return True
 
@@ -240,4 +244,4 @@ class ForceLayout:
                 break
 
     def positions(self):
-        return {k: (self.x[i], self.y[i]) for k, i in self.index.items()}
+        return {k: (self.x[i], self.y[i], self.z[i]) for k, i in self.index.items()}
