@@ -7,9 +7,12 @@ import math
 import re
 import time
 
-from PySide6.QtCore import Qt, QRectF, QTimer
+from PySide6.QtCore import Qt, QRectF, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+
+from app.ui import sprite as sprite_config
+from app.ui.sprite import SpriteWidget
 
 STATES = ("ready", "listening", "thinking", "speaking", "offline")
 LABELS = {"ready": "ONLINE", "listening": "LISTENING", "thinking": "THINKING", "speaking": "SPEAKING", "offline": "OFFLINE"}
@@ -123,14 +126,22 @@ def chip(text, color):
 
 
 class HudHeader(QWidget):
-    """The ring, a title, and two chips: current state and the model in use."""
+    """The ring (or the orb), a title, and two chips: current state and the model in use."""
+    state_changed = Signal(str)
+    caption = Signal(str)
+    sprite_requested = Signal()
 
     def __init__(self, model, title="JazAI Chat", parent=None):
         super().__init__(parent)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         self.ring = StatusRing()
-        row.addWidget(self.ring)
+        self.orb = SpriteWidget()
+        self.stack = QStackedWidget()
+        self.stack.setFixedSize(self.ring.size())
+        self.stack.addWidget(self.ring)
+        self.stack.addWidget(self.orb)
+        row.addWidget(self.stack)
         column = QVBoxLayout()
         self.title = QLabel(title)
         self.title.setStyleSheet("font-size: 24px; font-weight: bold;")
@@ -140,10 +151,20 @@ class HudHeader(QWidget):
         chips.addWidget(self.state_chip)
         chips.addWidget(self.model_chip)
         chips.addStretch(1)
+        self.view_button = QPushButton()
+        self.view_button.setToolTip("Switch between the ring and the orb")
+        self.view_button.clicked.connect(self.toggle_view)
+        self.pop_button = QPushButton("Pop out")
+        self.pop_button.setToolTip("Show or hide the orb as its own window on your desktop")
+        self.pop_button.clicked.connect(self.sprite_requested.emit)
+        chips.addWidget(self.view_button)
+        chips.addWidget(self.pop_button)
         column.addWidget(self.title)
         column.addLayout(chips)
         row.addLayout(column, 1)
         self._token = 0
+        self.view = "ring"
+        self.set_view(sprite_config.load_settings()["header_view"])
 
     @property
     def state(self):
@@ -154,11 +175,13 @@ class HudHeader(QWidget):
         if value not in STATES:
             value = "ready"
         self.ring.set_state(value)
+        self.orb.set_state(value)
         color = COLORS[value]
         self.state_chip.setText(LABELS[value])
         self.state_chip.setStyleSheet(
             "color: %s; background: #1b2030; border: 1px solid %s; border-radius: 9px; "
             "padding: 2px 9px; font-size: 11px; font-weight: bold; letter-spacing: 1px;" % (color, color))
+        self.state_changed.emit(value)
 
     def set_model(self, model):
         self.model_chip.setText(str(model).upper())
@@ -173,3 +196,17 @@ class HudHeader(QWidget):
                 self.set_state("ready")
 
         QTimer.singleShot(int(speaking_seconds(text) * 1000), back)
+
+    def set_view(self, mode, remember=False):
+        self.view = "orb" if mode == "orb" else "ring"
+        self.stack.setCurrentWidget(self.orb if self.view == "orb" else self.ring)
+        self.view_button.setText("Show ring" if self.view == "orb" else "Show orb")
+        if remember:
+            sprite_config.save_settings(header_view=self.view)
+
+    def toggle_view(self):
+        self.set_view("ring" if self.view == "orb" else "orb", remember=True)
+
+    def say(self, text):
+        """The last reply, for the orb's caption."""
+        self.caption.emit(str(text or ""))

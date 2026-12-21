@@ -41,6 +41,8 @@ from app.core import persona
 from app.core import companion
 from app.ui.brain_view import BrainPage
 from app.ui.hud import HudHeader
+from app.ui.sprite import SpriteWindow
+from app.ui import sprite as sprite_config
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -434,6 +436,11 @@ class JazAIWindow(QMainWindow):
         layout = QVBoxLayout(page)
 
         self.hud = HudHeader(self.engine.model)
+        self.sprite_window = None
+        self.hud.sprite_requested.connect(self.toggle_sprite)
+        self.hud.state_changed.connect(self.sprite_state)
+        self.hud.caption.connect(self.sprite_say)
+        QTimer.singleShot(0, self.restore_sprite)
 
         self.observation_button = QPushButton()
         self.observation_button.setCheckable(True)
@@ -892,6 +899,7 @@ class JazAIWindow(QMainWindow):
         self.send_button.setEnabled(True)
         self.chat_input.setFocus()
         self.set_hud("ready")
+        self.hud.say(answer)
         self.speak_reply(answer)
         self.refresh_brain_soon()
 
@@ -911,6 +919,39 @@ class JazAIWindow(QMainWindow):
 
         self.send_button.setEnabled(True)
         self.set_hud("ready")
+
+    # ---- the orb as its own window
+    def toggle_sprite(self):
+        if self.sprite_window is not None and self.sprite_window.isVisible():
+            self.sprite_window.hide_by_user()
+        else:
+            self.open_sprite()
+
+    def open_sprite(self):
+        if self.sprite_window is None:
+            self.sprite_window = SpriteWindow()
+            self.sprite_window.activate_requested.connect(self.bring_to_front)
+            self.sprite_window.hidden_by_user.connect(lambda: sprite_config.save_settings(open=False))
+        self.sprite_window.set_state(self.hud.state)
+        self.sprite_window.show()
+        sprite_config.save_settings(open=True)
+
+    def restore_sprite(self):
+        if sprite_config.load_settings()["open"]:
+            self.open_sprite()
+
+    def sprite_state(self, state):
+        if self.sprite_window is not None:
+            self.sprite_window.set_state(state)
+
+    def sprite_say(self, text):
+        if self.sprite_window is not None:
+            self.sprite_window.say(text)
+
+    def bring_to_front(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def set_hud(self, state):
         hud = getattr(self, "hud", None)
@@ -1432,6 +1473,10 @@ class JazAIWindow(QMainWindow):
             )
 
     def closeEvent(self, event):
+        if getattr(self, "sprite_window", None) is not None:
+            self.sprite_window.remember_position()
+            self.sprite_window.close()
+
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
 
