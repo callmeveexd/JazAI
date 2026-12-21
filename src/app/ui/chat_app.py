@@ -39,6 +39,8 @@ from app.core import commands
 from app.core import updater
 from app.core import persona
 from app.core import companion
+from app.core import reminders
+from datetime import datetime
 from app.ui.brain_view import BrainPage
 from app.ui.hud import HudHeader
 from app.ui.sprite import SpriteWindow
@@ -441,6 +443,12 @@ class JazAIWindow(QMainWindow):
         self.hud.state_changed.connect(self.sprite_state)
         self.hud.caption.connect(self.sprite_say)
         QTimer.singleShot(0, self.restore_sprite)
+        self.reminder_store = reminders.ReminderStore()
+        self.reminder_timer = QTimer(self)
+        self.reminder_timer.setInterval(15000)
+        self.reminder_timer.timeout.connect(self.check_reminders)
+        self.reminder_timer.start()
+        QTimer.singleShot(4000, self.check_reminders)
 
         self.observation_button = QPushButton()
         self.observation_button.setCheckable(True)
@@ -1079,6 +1087,9 @@ class JazAIWindow(QMainWindow):
         self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, who, safe))
 
     def try_command(self, message):
+        reminder = reminders.parse(message, datetime.now(), self.engine.persona_settings["name"])
+        if reminder is not None:
+            return self.handle_reminder(message, reminder)
         action = commands.parse(message, commands.load_targets(), self.engine.persona_settings["name"])
         if action is None:
             return False
@@ -1124,6 +1135,37 @@ class JazAIWindow(QMainWindow):
         self.say("JazAI", "#8fd694", reply)
         self.speak_reply(reply)
         return True
+
+    def handle_reminder(self, message, request):
+        self.say("You", "#79b8ff", message)
+        try:
+            reply = reminders.respond(self.reminder_store, request, datetime.now())
+            outcome = "ran"
+        except Exception as error:
+            reply = "I could not do that: " + str(error)
+            outcome = "failed: " + str(error)
+        commands.log({"action": "reminder:" + request.kind, "text": message, "outcome": outcome})
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        self.speak_reply(reply)
+        return True
+
+    def check_reminders(self):
+        """Runs every 15 seconds, and once shortly after start-up (which announces any that came due while JazAI was closed)."""
+        try:
+            now = datetime.now()
+            due = self.reminder_store.due(now)
+        except Exception as error:
+            print("Reminder check failed:", error)
+            return
+        for item in due:
+            self.reminder_store.remove(item["id"])
+            text = reminders.alert_text(item, now)
+            commands.log({"action": "reminder:alert", "text": item["text"], "outcome": "announced"})
+            self.say("JazAI", "#8fd694", text)
+            QApplication.beep()
+            self.hud.say(text)
+            self.speak_reply(text)
 
     def timer_done(self, seconds):
         text = "Your " + commands.describe_seconds(seconds) + " timer is done."
