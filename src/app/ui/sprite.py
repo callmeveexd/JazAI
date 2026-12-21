@@ -308,9 +308,6 @@ class SpriteWindow(_Animated):
     def mouseDoubleClickEvent(self, _event):
         self.activate_requested.emit()
 
-    def moveEvent(self, event):
-        super().moveEvent(event)
-
     def remember_position(self):
         pos = self.pos()
         self.config = save_settings(x=pos.x(), y=pos.y())

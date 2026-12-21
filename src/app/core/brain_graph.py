@@ -71,6 +71,13 @@ def _entities(value):
     return names
 
 
+def _title(value):
+    """Short name for a memory: the text up to the first " | " (what follows is dates and people)."""
+    value = " ".join(str(value or "").split())
+    head = value.split(" | ")[0].strip() or value
+    return head[:80]
+
+
 def normalize_graph(bank_id, raw):
     """Turn Hindsight's {"nodes": [{"data": ...}], "edges": [...]} into plain dicts.
 
@@ -90,7 +97,7 @@ def normalize_graph(bank_id, raw):
         text = str(data.get("text") or data.get("label") or "")
         nodes.append({
             "key": "%s:%s" % (bank_id, node_id), "bank": bank_id, "id": node_id,
-            "label": str(data.get("label") or text)[:80], "text": text,
+            "label": _title(data.get("label") or text), "text": text,
             "context": str(data.get("context") or ""), "date": str(data.get("date") or ""),
             "entities": _entities(data.get("entities")), "color": str(data.get("color") or ""),
             "fact": str(data.get("fact_type") or facts.get(node_id) or "memory"),

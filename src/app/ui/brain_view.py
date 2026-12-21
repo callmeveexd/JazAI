@@ -10,7 +10,7 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QSlider, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
@@ -79,7 +79,6 @@ class BrainMapView(QWidget):
         self.message = "Loading the brain..."
         self.proj = {}
         self._drag = None
-        self._sprites = {}
         self._signature = None
         self.hidden_facts, self.hidden_links = set(), set()
         self.query = ""
@@ -383,32 +382,6 @@ class BrainMapView(QWidget):
         self.reset_view()
 
     # ---- drawing
-    def sprite(self, color, r):
-        ratio = self.devicePixelRatioF()
-        size = max(4, int(round(r * 2)) + 4)
-        key = (color.name(), size, ratio)
-        pm = self._sprites.get(key)
-        if pm is None:
-            pm = QPixmap(int(size * ratio), int(size * ratio))
-            pm.setDevicePixelRatio(ratio)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.Antialiasing)
-            c, rr = size / 2.0, size / 2.0 - 2
-            grad = QRadialGradient(QPointF(c - rr * 0.35, c - rr * 0.35), rr * 1.5)
-            solid = QColor(color)
-            solid.setAlpha(255)
-            grad.setColorAt(0.0, solid.lighter(165))
-            grad.setColorAt(1.0, solid.darker(155))
-            q.setPen(Qt.NoPen)
-            q.setBrush(grad)
-            q.drawEllipse(QPointF(c, c), rr, rr)
-            q.end()
-            if len(self._sprites) > 300:
-                self._sprites.clear()
-            self._sprites[key] = pm
-        return pm, size
-
     def _draw_node(self, p, sx, sy, r, color):
         solid = QColor(color)
         solid.setAlpha(255)
@@ -657,7 +630,7 @@ class BrainPage(QWidget):
         self.loading = True
         self.status.setText("Reading memories...")
         wanted = list(self.picked)
-        base, current = self.base_url, self.current_bank
+        base = self.base_url
 
         def work(_progress=None):
             banks = brain_graph.list_banks(base)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import requests
 
-from PySide6.QtCore import QThread, Signal, QUrl, QTimer, Qt
+from PySide6.QtCore import QThread, Signal, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QLineEdit,
 )
-from PySide6.QtWidgets import (QFileDialog, QMessageBox, QInputDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit, QPushButton)
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QInputDialog
 from PySide6.QtWidgets import QComboBox
 
 WORKSPACE = Path(__file__).resolve().parents[2]
