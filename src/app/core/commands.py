@@ -157,7 +157,7 @@ def _timer_seconds(text: str):
     return int(total) if found else None
 
 
-def parse(text: str, targets: dict | None = None):
+def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
     """Return an Action if the text is a command, otherwise None (ordinary chat)."""
     targets = targets if targets is not None else load_targets()
     raw = text.strip()
@@ -165,7 +165,9 @@ def parse(text: str, targets: dict | None = None):
     t = re.sub(r"\s+", " ", t).strip()
     if not t or len(t.split()) > 12:
         return None
-    t = re.sub(r"^(hey jazai|jazai|please|can you|could you|will you)\s+", "", t)
+    names = "|".join(sorted({re.escape("jazai"), re.escape(name.lower())}, key=len, reverse=True))
+    t = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:%s)\s+" % names, "", t)
+    t = re.sub(r"^(please|can you|could you|will you)\s+", "", t)
     t = re.sub(r"\s+please$", "", t)
 
     if re.fullmatch(r"(what time is it|what is the time|what's the time|what time is it now|tell me the time|the time)( now| right now)?", t):

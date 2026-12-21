@@ -5,6 +5,7 @@ import requests
 from aiohttp import ClientResponseError
 from hindsight_client import Hindsight
 from app.core.knowledge_library import KnowledgeLibrary
+from app.core import persona
 
 
 MAX_CONVERSATION_MESSAGES = 20
@@ -89,6 +90,10 @@ class JazAIEngine:
         # Observation Lock is enabled by default.
         # False means explicit conversation storage is prohibited.
         self.observation_enabled = False
+
+        # Name and speaking style, and whether the reply will be read aloud.
+        self.persona_settings = persona.load_settings()
+        self.reply_will_be_spoken = False
 
         self.memory_initialized = False
 
@@ -252,7 +257,9 @@ You are JazAI, a personal AI assistant.
 
         memory_context = self.recall(user_message)
 
-        system_message = self.system_prompt
+        system_message = self.system_prompt + persona.prompt_block(
+            self.persona_settings, self.reply_will_be_spoken
+        )
         try:
             knowledge_context = self.knowledge.context_for(user_message)
         except Exception as error:

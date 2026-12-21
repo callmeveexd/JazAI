@@ -36,6 +36,7 @@ from app.core.model_settings import load_model
 from app.core import voice_client
 from app.core import commands
 from app.core import updater
+from app.core import persona
 
 APP_DATA_DIR = Path(
     os.environ.get(
@@ -766,6 +767,7 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(self.settings_observation_status)
         self.add_model_controls(layout)
         self.add_voice_controls(layout)
+        self.add_persona_controls(layout)
         self.add_command_controls(layout)
         self.add_update_controls(layout)
         layout.addStretch()
@@ -838,6 +840,10 @@ class JazAIWindow(QMainWindow):
 
         if self.try_command(message):
             return
+
+        self.engine.reply_will_be_spoken = bool(
+            self.voice_ready and voice_client.load_settings()["speak_replies"]
+        )
 
         safe_message = (
             message.replace("&", "&amp;")
@@ -1011,7 +1017,7 @@ class JazAIWindow(QMainWindow):
         self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, who, safe))
 
     def try_command(self, message):
-        action = commands.parse(message, commands.load_targets())
+        action = commands.parse(message, commands.load_targets(), self.engine.persona_settings["name"])
         if action is None:
             return False
 
@@ -1206,6 +1212,42 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(self.check_update_button)
         layout.addWidget(self.update_now_button)
         layout.addWidget(self.rollback_button)
+
+    # ---- name and speaking style ----
+    def add_persona_controls(self, layout):
+        current = self.engine.persona_settings
+        heading = QLabel("Personality")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        note = QLabel("Choose how the assistant sounds. This only changes style; memory and honesty rules stay the same.")
+        note.setWordWrap(True)
+        self.persona_name = QLineEdit(current["name"])
+        self.persona_name.setPlaceholderText("Assistant name")
+        self.persona_address = QLineEdit(current["address_as"])
+        self.persona_address.setPlaceholderText("What it should call you (optional)")
+        self.persona_style = QComboBox()
+        for key, (label, _text) in persona.STYLES.items():
+            self.persona_style.addItem(label, key)
+        self.persona_style.setCurrentIndex(max(0, self.persona_style.findData(current["style"])))
+        save_button = QPushButton("Save personality")
+        save_button.clicked.connect(self.save_persona)
+        self.persona_status = QLabel("")
+        self.persona_status.setWordWrap(True)
+        for widget in (heading, note, self.persona_name, self.persona_address, self.persona_style, save_button, self.persona_status):
+            layout.addWidget(widget)
+
+    def save_persona(self):
+        try:
+            clean = persona.save_settings({
+                "name": self.persona_name.text(),
+                "address_as": self.persona_address.text(),
+                "style": self.persona_style.currentData(),
+            })
+        except ValueError as error:
+            self.persona_status.setText(str(error))
+            return
+        self.engine.persona_settings = clean
+        self.persona_name.setText(clean["name"])
+        self.persona_status.setText("Saved. It applies to your next message.")
 
     def check_services(self):
         checks = [
