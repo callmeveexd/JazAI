@@ -355,7 +355,7 @@ class BrainPage(QWidget):
         wanted = list(self.picked)
         base, current = self.base_url, self.current_bank
 
-        def work():
+        def work(_progress=None):
             banks = brain_graph.list_banks(base)
             graphs = {}
             for bank_id in wanted:

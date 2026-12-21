@@ -114,7 +114,7 @@ class Window(unittest.TestCase):
         try:
             edit = QTextEdit()
             sent = []
-            page = bv.BrainPage("cur", "http://x", edit.document(), sent.append, lambda f, ok, fail: ok(f()))
+            page = bv.BrainPage("cur", "http://x", edit.document(), sent.append, lambda f, ok, fail: ok(f(lambda text: None)))
             page.resize(900, 600)
             page.show()
             app.processEvents()
