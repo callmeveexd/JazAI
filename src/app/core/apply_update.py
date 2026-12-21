@@ -47,6 +47,19 @@ def wait_for_exit(pid: int, seconds: float = 90, running=pid_running):
     return not (pid and running(pid))
 
 
+def rename_with_retry(source: Path, target: Path, seconds: float = 40, sleep=time.sleep):
+    """Windows can keep a folder locked for a few seconds after a program exits."""
+    deadline = time.time() + seconds
+    while True:
+        try:
+            source.rename(target)
+            return
+        except OSError:
+            if time.time() >= deadline:
+                raise
+            sleep(1)
+
+
 def install_packages(root: Path):
     python = root / "venv" / "Scripts" / "python.exe"
     requirements = root / "app" / "requirements.txt"
@@ -64,7 +77,7 @@ def relaunch(root: Path):
         subprocess.Popen([str(pythonw), str(script)], cwd=str(root / "app"))
 
 
-def apply(root: Path, mode: str, packages=install_packages, launcher=relaunch) -> str:
+def apply(root: Path, mode: str, packages=install_packages, launcher=relaunch, rename=rename_with_retry) -> str:
     app, new, previous = root / "app", root / "app.new", root / "app.previous"
     spare = root / "app.swap"
     shutil.rmtree(spare, ignore_errors=True)
@@ -72,28 +85,47 @@ def apply(root: Path, mode: str, packages=install_packages, launcher=relaunch) -
         if not new.is_dir():
             return "nothing staged"
         shutil.rmtree(previous, ignore_errors=True)
-        app.rename(previous)
-        new.rename(app)
+        try:
+            rename(app, previous)
+        except OSError as error:
+            launcher(root)          # nothing changed: just reopen the current version
+            return "failed: could not move the current version (%s)" % error
+        try:
+            rename(new, app)
+        except OSError as error:
+            rename(previous, app)
+            launcher(root)
+            return "failed: could not put the new version in place (%s)" % error
     elif mode == "rollback":
         if not previous.is_dir():
             return "no previous version"
-        app.rename(spare)
-        previous.rename(app)
-        spare.rename(previous)
+        try:
+            rename(app, spare)
+        except OSError as error:
+            launcher(root)
+            return "failed: could not move the current version (%s)" % error
+        try:
+            rename(previous, app)
+            rename(spare, previous)
+        except OSError as error:
+            if not app.exists():
+                rename(spare, app)
+            launcher(root)
+            return "failed: rollback was interrupted (%s)" % error
     else:
         return "unknown mode"
     if not packages(root):
         # new packages would not install: put the old program back
         if mode == "apply":
             shutil.rmtree(spare, ignore_errors=True)
-            app.rename(spare)
-            previous.rename(app)
+            rename(app, spare)
+            rename(previous, app)
             shutil.rmtree(spare, ignore_errors=True)
             result = "failed: packages did not install, old version restored"
         else:
-            app.rename(spare)
-            previous.rename(app)
-            spare.rename(previous)
+            rename(app, spare)
+            rename(previous, app)
+            rename(spare, previous)
             result = "failed: packages did not install, nothing changed"
         launcher(root)
         return result
@@ -108,6 +140,7 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("apply", "rollback"), default="apply")
     args = parser.parse_args(argv)
     root = Path(args.root)
+    os.chdir(str(root))  # never sit inside the folder that is about to be renamed
     log_to(root, "%s: waiting for JazAI (pid %d) to close" % (args.mode, args.pid))
     if not wait_for_exit(args.pid):
         log_to(root, "JazAI did not close in time; nothing changed")

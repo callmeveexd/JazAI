@@ -230,4 +230,4 @@ def launch_swap(mode: str = "apply", root: Path | None = None) -> None:
     shutil.copy2(source, copy)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     subprocess.Popen([str(python), str(copy), "--root", str(install), "--pid", str(os.getpid()), "--mode", mode],
-                     creationflags=flags, close_fds=True)
+                     creationflags=flags, close_fds=True, cwd=str(install))

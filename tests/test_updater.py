@@ -143,6 +143,28 @@ class Swap(unittest.TestCase):
         self.assertEqual(a.apply(self.r, "apply", lambda r: True, lambda r: None), "nothing staged")
         self.assertEqual(a.apply(self.r, "rollback", lambda r: True, lambda r: None), "no previous version")
 
+    def test_locked_folder_reopens_old_version_unchanged(self):
+        def locked(src, dst): raise PermissionError("in use")
+        res = a.apply(self.r, "apply", lambda r: True, lambda r: self.launched.append(1), rename=locked)
+        self.assertIn("could not move", res)
+        self.assertEqual((self.v("app"), self.v("app.new")), ("old", "new")); self.assertEqual(self.launched, [1])
+
+    def test_second_rename_fails_puts_old_back(self):
+        calls = []
+        def flaky(src, dst):
+            calls.append(1)
+            if len(calls) == 2: raise PermissionError("in use")
+            src.rename(dst)
+        res = a.apply(self.r, "apply", lambda r: True, lambda r: self.launched.append(1), rename=flaky)
+        self.assertIn("could not put the new version", res); self.assertEqual(self.v("app"), "old")
+
+    def test_rename_retry_waits_for_release(self):
+        tries = []
+        class P:
+            def rename(self, t): tries.append(1); (_ for _ in ()).throw(OSError("busy")) if len(tries) < 3 else None
+        a.rename_with_retry(P(), "x", seconds=30, sleep=lambda s: None)
+        self.assertEqual(len(tries), 3)
+
     def test_wait_for_exit(self):
         n = [0]
         def running(pid): n[0] += 1; return n[0] < 3
