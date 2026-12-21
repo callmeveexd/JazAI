@@ -41,6 +41,7 @@ from app.core import persona
 from app.core import companion
 from app.core import reminders
 from app.core import teardown
+from app.core import agenda
 from datetime import datetime
 from app.ui.brain_view import BrainPage
 from app.ui.hud import HudHeader
@@ -789,6 +790,7 @@ class JazAIWindow(QMainWindow):
         self.add_persona_controls(layout)
         self.add_command_controls(layout)
         self.add_companion_controls(layout)
+        self.add_calendar_controls(layout)
         self.add_update_controls(layout)
         layout.addStretch()
 
@@ -1107,6 +1109,9 @@ class JazAIWindow(QMainWindow):
         reminder = reminders.parse(message, datetime.now(), self.engine.persona_settings["name"])
         if reminder is not None:
             return self.handle_reminder(message, reminder)
+        question = agenda.parse(message, datetime.now(), self.engine.persona_settings["name"])
+        if question is not None:
+            return self.handle_calendar(message, question)
         site = teardown.parse(message)
         if site is not None:
             return self.handle_teardown(message, site)
@@ -1217,6 +1222,21 @@ class JazAIWindow(QMainWindow):
         commands.log({"action": "reminder:" + request.kind, "text": message, "outcome": outcome})
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
+        self.speak_reply(reply)
+        return True
+
+    def handle_calendar(self, message, question):
+        self.say("You", "#79b8ff", message)
+        try:
+            reply = agenda.respond(question, datetime.now(), agenda.load_file())
+            outcome = "ran"
+        except Exception as error:
+            reply = "I could not read your calendar: " + str(error)
+            outcome = "failed: " + str(error)
+        commands.log({"action": "calendar:" + question.kind, "text": message, "outcome": outcome})
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        self.hud.say(reply)
         self.speak_reply(reply)
         return True
 
@@ -1515,6 +1535,46 @@ class JazAIWindow(QMainWindow):
         for widget in (heading, info, self.companion_box, self.companion_network_box, self.companion_status,
                        self.companion_code_label, self.companion_code_input, pair, simulator, forget):
             layout.addWidget(widget)
+
+    def add_calendar_controls(self, layout):
+        heading = QLabel("Calendar")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        info = QLabel(
+            "Choose a calendar file (.ics) exported from Google Calendar, Outlook, Apple Calendar or Thunderbird, "
+            "then ask JazAI \"what's on my calendar today?\". The file is only read on this computer, never uploaded. "
+            "Export it again to see newer events. See docs/calendar.md."
+        )
+        info.setWordWrap(True)
+        self.calendar_status = QLabel("")
+        self.calendar_status.setWordWrap(True)
+        choose = QPushButton("Choose calendar file...")
+        choose.clicked.connect(self.calendar_choose)
+        stop = QPushButton("Stop using the calendar")
+        stop.clicked.connect(self.calendar_forget)
+        for widget in (heading, info, self.calendar_status, choose, stop):
+            layout.addWidget(widget)
+        self.calendar_refresh_status()
+
+    def calendar_refresh_status(self):
+        path = agenda.load_file()
+        self.calendar_status.setText("Calendar file: " + path if path else "No calendar chosen.")
+
+    def calendar_choose(self):
+        path, _filter = QFileDialog.getOpenFileName(self, "Choose a calendar file", "", "Calendar files (*.ics)")
+        if not path:
+            return
+        try:
+            count = len(agenda.load_events(path))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Calendar", "That file could not be read: " + str(error))
+            return
+        agenda.save_file(path)
+        self.calendar_refresh_status()
+        self.calendar_status.setText(self.calendar_status.text() + "  (%d events)" % count)
+
+    def calendar_forget(self):
+        agenda.save_file("")
+        self.calendar_refresh_status()
 
     def companion_settings_changed(self, _checked=False):
         settings = companion.load_settings()

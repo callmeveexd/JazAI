@@ -48,6 +48,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 **Get things done**
 - **Safe commands** (typed or spoken): open apps, folders and websites from a list you control, time and date, timers, volume and media keys. Each new action asks first and everything is logged ([docs/commands.md](docs/commands.md)).
 - **Reminders**: "remind me to call Sam tomorrow at 3". Alerts are shown and spoken; ask for your list or cancel one by voice or text ([docs/reminders.md](docs/reminders.md)).
+- **Calendar**: choose a calendar file (.ics) exported from your calendar app, then ask "what's on my calendar today?" or "what's my next meeting?". Read on your computer only, no account needed ([docs/calendar.md](docs/calendar.md)).
 - **Website teardown**: "how is example.com built?" reads one public page (never runs its scripts) and reports the framework, hosting, tracking and more. It asks before each new site ([docs/teardown.md](docs/teardown.md)).
 
 **Connect a device**
@@ -76,7 +77,6 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 None of these is finished.
 
 - [ ] **ESP32 companion firmware** for a round ESP32-S3 board with a screen, microphone and speaker (first target: Waveshare ESP32-S3 Touch AMOLED 1.75"), so a real device shows the orb and talks through JazAI.
-- [ ] **Calendar**: ask what is on today, read from a calendar file you choose, only with your permission.
 - [ ] **Code-signed installer**, so Windows SmartScreen stops warning.
 - [ ] **Copy memories between brains**: a separate step that asks first. Today other brains can only be viewed.
 
