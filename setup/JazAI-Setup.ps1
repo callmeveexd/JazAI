@@ -31,6 +31,7 @@ if (-not $python) {
     $file = $null
     $found = $null
     if ($OfflineDir -and (Test-Path $OfflineDir)) { $found = Get-ChildItem $OfflineDir -Recurse -Filter $entry.file -File -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if (-not $found -and (Test-Path (Join-Path $here $entry.file))) { $found = Get-Item (Join-Path $here $entry.file) }   # carried inside the setup program
     if ($found) { $file = $found.FullName }
     else {
       $file = Join-Path $env:TEMP $entry.file

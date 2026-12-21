@@ -118,6 +118,11 @@ def fetch(ctx, entry):
             "No pinned SHA-256 for %s yet, so it will not be downloaded. "
             "Fill it in components.lock.json (see the README)." % entry["file"]
         )
+    carried = HERE / entry["file"]                  # a file carried inside the setup program itself
+    if carried.is_file():
+        if sha256_file(carried).lower() != expected:
+            raise SetupError("%s (carried inside this setup) does not match its pinned SHA-256. It was not used." % carried.name)
+        return carried
     if ctx.offline_dir:
         matches = [m for m in ctx.offline_dir.rglob(entry["file"]) if m.is_file()]
         local = matches[0] if matches else None
@@ -263,6 +268,96 @@ def install_bundled_ollama(ctx, archive):
     staging.replace(target)
 
 
+# ---------------------------------------------------------------- offline pack (wheels, model)
+def ollama_models_dir():
+    custom = os.environ.get("OLLAMA_MODELS")
+    return Path(custom) if custom else Path.home() / ".ollama" / "models"
+
+
+def verified_pack(ctx):
+    """The offline pack folder, after every file in its MANIFEST.json matched its SHA-256; None if there is no pack."""
+    if getattr(ctx, "_pack", False) is not False:
+        return ctx._pack
+    ctx._pack = None
+    folder = ctx.offline_dir
+    manifest = folder / "MANIFEST.json" if folder else None
+    if not manifest or not manifest.is_file():
+        return None
+    try:
+        files = json.loads(manifest.read_text(encoding="utf-8-sig"))["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SetupError("The offline pack's MANIFEST.json cannot be read. The pack was not used.")
+    root = folder.resolve()
+    ctx.log("Checking the offline pack (%d files)..." % len(files))
+    for name, digest in files.items():
+        path = (folder / name).resolve()
+        if root not in path.parents:
+            raise SetupError("The offline pack lists an unsafe path: %s" % name)
+        if not path.is_file() or sha256_file(path).lower() != str(digest).lower():
+            raise SetupError("The offline pack is damaged or incomplete (%s). It was not used." % name)
+    ctx._pack = folder
+    return folder
+
+
+def offline_pip_args(ctx, name):
+    pack = verified_pack(ctx)
+    if pack and (pack / name).is_dir():
+        ctx.log("  Installing from the offline pack (%s)." % name)
+        return ["--no-index", "--find-links", str(pack / name)]
+    return []
+
+
+def import_offline_model(ctx, tag):
+    """Copy a model from the offline pack into Ollama's model folder. True when the model is there afterwards."""
+    pack = verified_pack(ctx)
+    if not pack or "/" in tag:
+        return False
+    name, _, variant = tag.partition(":")
+    manifest_rel = Path("manifests") / "registry.ollama.ai" / "library" / name / (variant or "latest")
+    source = pack / "models" / manifest_rel
+    if not source.is_file():
+        return False
+    destination = ollama_models_dir()
+    target = destination / manifest_rel
+    if target.is_file():
+        return True
+    if ctx.dry_run:
+        ctx.log("[dry run] would copy model %s from the offline pack" % tag)
+        return False
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+        digests = [data["config"]["digest"]] + [layer["digest"] for layer in data["layers"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SetupError("The model manifest in the offline pack cannot be read.")
+    blobs = destination / "blobs"
+    blobs.mkdir(parents=True, exist_ok=True)
+    for digest in digests:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(digest)):
+            raise SetupError("The model manifest contains an unexpected checksum.")
+        blob = "sha256-" + digest.split(":")[1]
+        out = blobs / blob
+        if out.is_file():
+            continue
+        whole = pack / "models" / "blobs" / blob
+        parts = sorted((pack / "models" / "blobs").glob(blob + ".part*"))
+        if not whole.is_file() and not parts:
+            raise SetupError("The offline pack is missing a model file (%s)." % blob)
+        ctx.log("  Copying %s (%d MB)..." % (blob[:19], (whole.stat().st_size if whole.is_file() else sum(p.stat().st_size for p in parts)) >> 20))
+        temporary = blobs / (blob + ".tmp")
+        with open(temporary, "wb") as handle:
+            for piece in ([whole] if whole.is_file() else parts):
+                with open(piece, "rb") as reader:
+                    shutil.copyfileobj(reader, handle, 1024 * 1024)
+        if sha256_file(temporary) != digest.split(":")[1]:
+            temporary.unlink(missing_ok=True)
+            raise SetupError("A model file from the offline pack did not match its checksum (%s). Nothing was installed." % blob)
+        temporary.replace(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    return True
+
+
+
 def step_ollama(ctx):
     ctx.log("[2/9] Ollama")
     existing = find_ollama(ctx)
@@ -343,10 +438,13 @@ def step_app(ctx):
             entry = newest
         else:
             ctx.log("  Using the version this setup was built for (%s)." % entry["version"])
-    if not ctx.ask("Download JazAI %s from GitHub?" % entry["version"]):
+    carried = (HERE / entry["file"]).is_file()
+    if carried:
+        ctx.log("  Using the copy carried inside this setup (%s)." % entry["file"])
+    elif not ctx.ask("Download JazAI %s from GitHub?" % entry["version"]):
         raise SetupError("The application files are required.")
     if ctx.dry_run:
-        ctx.log("[dry run] would download %s and check its SHA-256" % entry["url"])
+        ctx.log("[dry run] would %s and check its SHA-256" % (("unpack " + entry["file"]) if carried else ("download " + entry["url"])))
         return
     archive = fetch(ctx, entry)
     work = Path(tempfile.mkdtemp(prefix="jazai-app-"))
@@ -385,7 +483,8 @@ def step_venv(ctx):
     if not ctx.paths.venv_python.is_file():
         run(ctx, [sys.executable, "-m", "venv", str(ctx.paths.venv)])
     requirements = ctx.paths.app / "requirements.txt"
-    run(ctx, [str(ctx.paths.venv_python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)])
+    run(ctx, [str(ctx.paths.venv_python), "-m", "pip", "install", "--disable-pip-version-check",
+              *offline_pip_args(ctx, "wheels"), "-r", str(requirements)])
 
 
 def _venv_env(ctx):
@@ -435,6 +534,8 @@ def step_model(ctx):
     ctx.log("[5/9] AI model")
     default = ctx.lock["model"]["default"]
     tag = ctx.model or saved_model_tag() or default
+    if import_offline_model(ctx, tag):
+        ctx.log("  Model %s is ready from the offline pack." % tag)
     if ctx.model:
         ctx.log("  Using %s (from --model)." % tag)
     elif tag != default:
@@ -519,6 +620,11 @@ def step_voice(ctx):
         return
     try:
         python = find_voice_python(ctx)
+        if not python and (ctx.lock.get("python313") or {}).get("sha256"):
+            installer = fetch(ctx, ctx.lock["python313"])
+            if ctx.ask("Install Python 3.13 for voice (a separate copy for your account only)?"):
+                run(ctx, [str(installer), "/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_test=0"])
+                python = find_voice_python(ctx)
         if not python:
             if not shutil.which("winget"):
                 raise SetupError("Python 3.13 is needed for voice and winget is not available to install it.")
@@ -534,7 +640,8 @@ def step_voice(ctx):
         venv_python = venv / "Scripts" / "python.exe"
         if not venv_python.is_file():
             run(ctx, [python, "-m", "venv", str(venv)])
-        run(ctx, [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)])
+        run(ctx, [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check",
+                  *offline_pip_args(ctx, "voice-wheels"), "-r", str(requirements)])
         run(ctx, [str(venv_python), str(helper), "--setup"])
     except SetupError as error:
         ctx.log("  Voice was not set up: %s" % error)
@@ -643,7 +750,7 @@ def diagnostics(ctx):
              "Free disk: %.1f GB" % (shutil.disk_usage(p.local.anchor or str(p.local)).free / 1024 ** 3)]
     model_file = p.data / "config" / "model.json"
     lines.append("Model setting: %s" % (model_file.read_text(encoding="utf-8-sig").replace("\n", " ") if model_file.is_file() else "not set"))
-    pinned = [name for name in ("app", "python", "ollama", "ollama_cpu", "node") if (ctx.lock.get(name) or {}).get("sha256")]
+    pinned = [name for name in ("app", "python", "python313", "ollama", "ollama_cpu", "node") if (ctx.lock.get(name) or {}).get("sha256")]
     lines.append("Pinned checksums: %s" % ", ".join(pinned))
     report = "\n".join(lines)
     ctx.log(report)

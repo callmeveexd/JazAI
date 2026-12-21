@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 FILES = ("JazAI-Setup.ps1", "jazai_setup.py", "jazai_setup_gui.py", "components.lock.json")
+CARRIED = ("JazAI-Ollama-CPU-*.zip", "python-*-amd64.exe", "JazAI-[0-9]*.zip")
 ACTIONS = ("menu", "install", "repair", "update", "diagnostics", "backup", "restore", "uninstall")
 FLAGS = {"--yes": "-Yes", "--dry-run": "-DryRun", "--with-node": "-WithNode",
          "--no-voice": "-NoVoice", "--remove-data": "-RemoveData"}
@@ -25,8 +26,9 @@ def extract(destination: Path, source: Path | None = None) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
     for name in FILES:
         shutil.copy2(source / name, destination / name)
-    for extra in source.glob("JazAI-Ollama-CPU-*.zip"):     # the trimmed Ollama, when this build carries one
-        shutil.copy2(extra, destination / extra.name)
+    for pattern in CARRIED:                                  # what this build carries (installers, app, trimmed Ollama)
+        for extra in source.glob(pattern):
+            shutil.copy2(extra, destination / extra.name)
     return destination / "JazAI-Setup.ps1"
 
 
@@ -39,16 +41,39 @@ def build_command(script: Path, args: list[str]) -> list[str]:
     if action not in ACTIONS:
         raise SystemExit("Unknown action %r. Choose one of: %s" % (action, ", ".join(ACTIONS)))
     command += ["-Action", action]
-    for arg in args:
+    items = list(args)
+    position = 0
+    while position < len(items):
+        arg = items[position]
+        if arg == "--offline-dir":
+            if position + 1 >= len(items):
+                raise SystemExit("--offline-dir needs a folder")
+            command += ["-OfflineDir", items[position + 1]]
+            position += 2
+            continue
         if arg not in FLAGS:
-            raise SystemExit("Unknown option %r. Options: %s" % (arg, ", ".join(FLAGS)))
+            raise SystemExit("Unknown option %r. Options: %s, --offline-dir FOLDER" % (arg, ", ".join(FLAGS)))
         command.append(FLAGS[arg])
+        position += 1
     return command
+
+
+def find_pack(args):
+    """A JazAI-Offline-Pack folder next to the setup program is used automatically."""
+    if "--offline-dir" in args or not getattr(sys, "frozen", False):
+        return None
+    pack = Path(sys.executable).resolve().parent / "JazAI-Offline-Pack"
+    return pack if (pack / "MANIFEST.json").is_file() else None
 
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     interactive = not args
+    pack = find_pack(args)
+    if pack is not None:
+        if not args:
+            args = ["install"]
+        args += ["--offline-dir", str(pack)]
     folder = Path(tempfile.mkdtemp(prefix="JazAI-Setup-run-"))
     try:
         script = extract(folder)

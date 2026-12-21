@@ -22,6 +22,15 @@ if ($lock.ollama_cpu -and $lock.ollama_cpu.sha256) {
   $extra = @("--add-data", "$pack;.")
   Write-Host "Bundling the trimmed Ollama ($($lock.ollama_cpu.file))"
 } else { Write-Host "No trimmed Ollama pinned; the installer will download the full Ollama when needed." -ForegroundColor Yellow }
+foreach ($name in @("python", "python313", "app")) {
+  $entry = $lock.$name
+  if (-not ($entry -and $entry.sha256 -and $entry.file)) { continue }
+  $file = Join-Path $out $entry.file
+  if (-not (Test-Path $file)) { Write-Host "Not carrying $($entry.file) (not in $out); setup will download it. Run py tools\build_offline_pack.py to fetch it." -ForegroundColor Yellow; continue }
+  if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLower() -ne $entry.sha256.ToLower()) { Write-Host "$file does not match the pinned checksum." -ForegroundColor Red; exit 1 }
+  $extra += @("--add-data", "$file;.")
+  Write-Host "Carrying $($entry.file)"
+}
 $name = "JazAI-Setup-$version"
 & $python -m PyInstaller --noconfirm --clean --onefile --console --name $name `
   --distpath $out --workpath (Join-Path $work "build") --specpath (Join-Path $work "spec") `
