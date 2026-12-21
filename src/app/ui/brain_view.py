@@ -6,6 +6,7 @@ changes any brain."""
 from __future__ import annotations
 
 import math
+import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRadialGradient
@@ -53,11 +54,13 @@ class BrainMapView(QWidget):
         self._drag = None
         self._sprites = {}
         self._signature = None
+        self._last_tick = time.monotonic()
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
 
     def showEvent(self, event):
+        self._last_tick = time.monotonic()
         self.timer.start()
         super().showEvent(event)
 
@@ -115,8 +118,11 @@ class BrainMapView(QWidget):
         self.extent = max(40.0, max(math.dist(p, self.center) for p in pts))
 
     def _tick(self):
+        now = time.monotonic()
+        dt = min(0.1, now - self._last_tick)
+        self._last_tick = now
         if self.auto_rotate and self.nodes and self._drag is None:
-            self.yaw += 0.005
+            self.yaw += 0.15 * dt
             self.update()
 
     # ---- projection
@@ -223,6 +229,16 @@ class BrainMapView(QWidget):
             self._sprites[key] = pm
         return pm, size
 
+    def _draw_node(self, p, sx, sy, r, color):
+        solid = QColor(color)
+        solid.setAlpha(255)
+        grad = QRadialGradient(QPointF(sx - r * 0.35, sy - r * 0.35), r * 1.5)
+        grad.setColorAt(0.0, solid.lighter(165))
+        grad.setColorAt(1.0, solid.darker(155))
+        p.setPen(Qt.NoPen)
+        p.setBrush(grad)
+        p.drawEllipse(QPointF(sx, sy), r, r)
+
     def node_color(self, node):
         if len(self.banks) > 1:
             return _color(self.bank_color.get(node["bank"]))
@@ -231,6 +247,7 @@ class BrainMapView(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.fillRect(self.rect(), QColor("#0b0e14"))
         if not self.nodes or not self.pos:
             p.setPen(QColor("#8b93a7"))
@@ -261,9 +278,8 @@ class BrainMapView(QWidget):
             sx, sy, f, depth = proj[key]
             r = self.radius(key) * f
             dim = near is not None and key not in near
-            pm, size = self.sprite(self.node_color(node), r)
             p.setOpacity(0.2 if dim else 0.5 + 0.5 * depth)
-            p.drawPixmap(QPointF(sx - size / 2.0, sy - size / 2.0), pm)
+            self._draw_node(p, sx, sy, r, self.node_color(node))
             p.setOpacity(1.0)
             if key == focus:
                 p.setPen(QPen(QColor("#ffffff"), 1.5))
