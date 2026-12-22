@@ -52,7 +52,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 - **Website teardown**: "how is example.com built?" reads one public page (never runs its scripts) and reports the framework, hosting, tracking and more. It asks before each new site ([docs/teardown.md](docs/teardown.md)).
 
 **Connect a device**
-- **Companion link (PC side)**: a small Wi-Fi device can use JazAI as its brain. Off by default, pairs with a 6-digit code the device shows, and a simulator on your PC stands in for real hardware. No board firmware yet ([docs/companion.md](docs/companion.md)).
+- **Companion link (PC side)**: a small Wi-Fi device can use JazAI as its brain. Off by default, pairs with a 6-digit code the device shows, and a simulator on your PC stands in for real hardware. Firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C is included as a first version, not yet tested on real hardware ([firmware](firmware/JazAI_Companion/README.md), [docs/companion.md](docs/companion.md)).
 
 ## Pages
 
@@ -85,7 +85,7 @@ Free code signing for the Windows installer is provided by [SignPath.io](https:/
 
 None of these is finished.
 
-- [ ] **ESP32 companion firmware** for a round ESP32-S3 board with a screen, microphone and speaker (first target: Waveshare ESP32-S3 Touch AMOLED 1.75"), so a real device shows the orb and talks through JazAI.
+- [ ] **Test the companion firmware on real hardware** and add touch input to it.
 - [ ] **Code-signed installer**, so Windows SmartScreen stops warning. Free signing has been applied for (see Code signing policy).
 
 ## For developers

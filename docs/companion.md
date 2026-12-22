@@ -54,8 +54,10 @@ Text messages are JSON objects with a `type`; sound is sent as binary messages.
 | `{"type":"speak_end"}` | Speech finished. |
 | `{"type":"error","message":"..."}` | Something went wrong; the message is safe to show. |
 
-## Building the board firmware
+## Board firmware
 
-The first target is the Waveshare ESP32-S3 Touch AMOLED 1.75" (round, touch, microphone, speaker). Firmware needs:
-Wi-Fi, a WebSocket client, microphone capture at 16 kHz mono, speaker playback at the `rate` from `speak_start`, and
-drawing the four face states. The simulator in `src/app/ui/companion_sim.py` is a working reference for the behaviour.
+Ready-made firmware for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C** is in
+[firmware/JazAI_Companion](../firmware/JazAI_Companion/README.md): build it with the **Build companion firmware**
+workflow on GitHub, flash the one file it produces, set up Wi-Fi from your phone, then pair with the 6-digit code.
+It is a first version and has not been tested on real hardware yet. The simulator in `src/app/ui/companion_sim.py`
+is the reference for how the device should behave.

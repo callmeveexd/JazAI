@@ -6,6 +6,7 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- **Companion board firmware.** Firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C: set up Wi-Fi from your phone, pair with the 6-digit code, press BOOT to talk, and the round screen shows idle, listening, thinking and speaking faces. A GitHub workflow builds the flashable file. First version, not yet tested on real hardware.
 - **Choose JazAI's voice.** Settings > Voice has a list of 28 stock English voices (British and American, women and men) with a Hear it button. Emma stays the default. The companion device uses the same voice.
 - **Copy memories between brains.** On the Brain page, pick memories from another brain and copy them into this one after a confirmation. The other brain is never changed and duplicates are skipped.
 - **Calendar.** Ask "what's on my calendar today?" or "what's my next meeting?". JazAI reads a calendar file (`.ics`) and answers with plain rules; event text is only read out, never run as a command. Read-only.
