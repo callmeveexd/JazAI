@@ -1022,14 +1022,23 @@ class JazAIWindow(QMainWindow):
         self.talk_button.setText("Voice loading...")
 
         def start(_progress):
-            return voice_client.start_helper(
+            ok = voice_client.start_helper(
                 lambda process: STARTED_SERVICES.__setitem__("voice", process)
             )
+            if ok:
+                try:  # a helper that was already running may have another voice
+                    voice_client.set_voice(voice_client.load_settings()["voice"])
+                except voice_client.VoiceError:
+                    pass
+            return ok
 
         self.run_voice_task(start, self.voice_started)
 
     def voice_started(self, ok):
         self.voice_ready = bool(ok)
+        preview = getattr(self, "voice_preview_button", None)
+        if preview is not None:
+            preview.setEnabled(self.voice_ready)
         self.talk_button.setEnabled(self.voice_ready)
         self.talk_button.setText("Hold to talk" if self.voice_ready else "Voice unavailable")
         if self.sprite_window is not None:
@@ -1094,7 +1103,7 @@ class JazAIWindow(QMainWindow):
         self.hud.speaking_for(answer)
 
     def add_voice_controls(self, layout):
-        from PySide6.QtWidgets import QCheckBox
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout
 
         heading = QLabel("Voice")
         heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
@@ -1112,6 +1121,32 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(heading)
         layout.addWidget(self.voice_status)
         layout.addWidget(self.speak_replies_box)
+        chooser = QHBoxLayout()
+        chooser.addWidget(QLabel("Speaking voice"))
+        self.voice_choice = QComboBox()
+        for entry in voice_client.VOICES:
+            self.voice_choice.addItem(voice_client.voice_label(entry[0]), entry[0])
+        self.voice_choice.setCurrentIndex(max(0, self.voice_choice.findData(voice_client.load_settings()["voice"])))
+        self.voice_choice.setToolTip("Stock voices that run on this computer. Emma is the default.")
+        self.voice_preview_button = QPushButton("Hear it")
+        self.voice_preview_button.setEnabled(bool(getattr(self, "voice_ready", False)))
+        chooser.addWidget(self.voice_choice, 1)
+        chooser.addWidget(self.voice_preview_button)
+        layout.addLayout(chooser)
+
+        def voice_chosen(_index=None):
+            voice = self.voice_choice.currentData()
+            voice_client.save_settings({"voice": voice})
+            if getattr(self, "voice_ready", False):
+                self.run_voice_task(lambda _progress: voice_client.set_voice(voice), None, lambda e: print("Voice:", e))
+
+        def voice_preview():
+            voice = self.voice_choice.currentData()
+            self.run_voice_task(lambda _progress: voice_client.speak("Hi, this is how I sound.", voice), None,
+                                lambda e: self.voice_status.setText("Could not play the preview: %s" % e))
+
+        self.voice_choice.currentIndexChanged.connect(voice_chosen)
+        self.voice_preview_button.clicked.connect(voice_preview)
 
     # ---- commands: open things, time, timers, volume, media ----
     def say(self, who, color, text):

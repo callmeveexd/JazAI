@@ -37,6 +37,29 @@ MAX_TEXT_CHARS = 4000
 DEFAULT_VOICE = "bf_emma"
 RECORD_RATE = 16000
 
+# Stock Kokoro voices that speak English: (id, name, accent, gender). The first one is the default.
+VOICES = (
+    ("bf_emma", "Emma", "British", "woman"), ("bf_alice", "Alice", "British", "woman"),
+    ("bf_isabella", "Isabella", "British", "woman"), ("bf_lily", "Lily", "British", "woman"),
+    ("bm_daniel", "Daniel", "British", "man"), ("bm_fable", "Fable", "British", "man"),
+    ("bm_george", "George", "British", "man"), ("bm_lewis", "Lewis", "British", "man"),
+    ("af_alloy", "Alloy", "American", "woman"), ("af_aoede", "Aoede", "American", "woman"),
+    ("af_bella", "Bella", "American", "woman"), ("af_heart", "Heart", "American", "woman"),
+    ("af_jessica", "Jessica", "American", "woman"), ("af_kore", "Kore", "American", "woman"),
+    ("af_nicole", "Nicole", "American", "woman"), ("af_nova", "Nova", "American", "woman"),
+    ("af_river", "River", "American", "woman"), ("af_sarah", "Sarah", "American", "woman"),
+    ("af_sky", "Sky", "American", "woman"), ("am_adam", "Adam", "American", "man"),
+    ("am_echo", "Echo", "American", "man"), ("am_eric", "Eric", "American", "man"),
+    ("am_fenrir", "Fenrir", "American", "man"), ("am_liam", "Liam", "American", "man"),
+    ("am_michael", "Michael", "American", "man"), ("am_onyx", "Onyx", "American", "man"),
+    ("am_puck", "Puck", "American", "man"), ("am_santa", "Santa", "American", "man"),
+)
+VOICE_IDS = frozenset(entry[0] for entry in VOICES)
+
+
+def valid_voice(voice):
+    return isinstance(voice, str) and voice in VOICE_IDS
+
 MODEL_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
 MODEL_FILES = {
     "kokoro-v1.0.onnx": ("beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a", 325505369),
@@ -171,10 +194,11 @@ class VoiceEngine:
         self._tts_engine()
         self._stt_engine()
 
-    def speak(self, text):
+    def speak(self, text, voice=None):
         text = clean_for_speech(text)[:MAX_TEXT_CHARS]
         if not text:
             return 0
+        voice = voice if valid_voice(voice) else self.voice
         spoken = 0
         with self._speak_lock:
             self._stop.clear()
@@ -184,7 +208,7 @@ class VoiceEngine:
                 for chunk in split_sentences(text):
                     if self._stop.is_set():
                         break
-                    samples, rate = engine.create(chunk, self.voice)
+                    samples, rate = engine.create(chunk, voice)
                     if self._stop.is_set():
                         break
                     self.audio.play(samples, rate, self._stop)
@@ -208,6 +232,11 @@ class VoiceEngine:
 
     def transcribe_pcm16(self, data):
         return self.transcribe(from_pcm16(data))
+
+    def set_voice(self, voice):
+        if not valid_voice(voice):
+            raise ValueError("unknown voice")
+        self.voice = voice
 
     def stop_speaking(self):
         self._stop.set()
@@ -346,6 +375,10 @@ def make_handler(engine, token, port):
             elif self.path == "/status":
                 if self._allowed():
                     self._send(200, {"speaking": engine.speaking, "recording": engine.recording})
+            elif self.path == "/voices":
+                if self._allowed():
+                    self._send(200, {"current": engine.voice, "voices": [
+                        {"id": v[0], "name": v[1], "accent": v[2], "gender": v[3]} for v in VOICES]})
             else:
                 self._send(404, {"error": "not found"})
 
@@ -371,7 +404,11 @@ def make_handler(engine, token, port):
                     if not isinstance(text, str) or not text.strip():
                         self._send(400, {"error": "text is required"})
                         return
-                    threading.Thread(target=self._speak_safely, args=(text,), daemon=True).start()
+                    voice = payload.get("voice")
+                    if voice is not None and not valid_voice(voice):
+                        self._send(400, {"error": "unknown voice"})
+                        return
+                    threading.Thread(target=self._speak_safely, args=(text, voice), daemon=True).start()
                     self._send(200, {"started": True})
                 elif self.path == "/transcribe":
                     try:
@@ -392,6 +429,13 @@ def make_handler(engine, token, port):
                         self._send(200, {"rate": 24000, "pcm": ""})
                     else:
                         self._send(200, {"rate": made[0], "pcm": base64.b64encode(made[1]).decode("ascii")})
+                elif self.path == "/voice":
+                    voice = payload.get("voice")
+                    if not valid_voice(voice):
+                        self._send(400, {"error": "unknown voice"})
+                        return
+                    engine.set_voice(voice)
+                    self._send(200, {"voice": voice})
                 elif self.path == "/stop":
                     engine.stop_speaking()
                     self._send(200, {"stopped": True})
@@ -408,9 +452,9 @@ def make_handler(engine, token, port):
                 self._send(500, {"error": "%s: %s" % (type(error).__name__, error)})
 
         @staticmethod
-        def _speak_safely(text):
+        def _speak_safely(text, voice=None):
             try:
-                engine.speak(text)
+                engine.speak(text, voice)
             except Exception as error:
                 print("Could not speak:", error, file=sys.stderr)
 
@@ -467,7 +511,8 @@ def main(argv=None):
         return 0
 
     token = load_or_create_token()
-    engine = VoiceEngine(lambda: KokoroTTS(folder), WhisperSTT, SoundDeviceAudio(), args.voice)
+    engine = VoiceEngine(lambda: KokoroTTS(folder), WhisperSTT, SoundDeviceAudio(),
+                         args.voice if valid_voice(args.voice) else DEFAULT_VOICE)
     threading.Thread(target=engine.warm_up, daemon=True).start()
     server = serve(engine, token, args.port)
     print("JazAI voice helper listening on 127.0.0.1:%d" % args.port, flush=True)

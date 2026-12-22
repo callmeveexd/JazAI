@@ -21,6 +21,12 @@ Add `-InstallPython` if you have no Python 3.12 or 3.13 (it installs 3.13 with w
 - **Speak replies out loud** (Settings → Voice): off by default. **Stop voice** silences it at any time.
 - Without the setup, JazAI works exactly as before and the button says "Voice not set up".
 
+## Choose a voice
+
+**Settings > Voice > Speaking voice** lists 28 stock English voices: 8 British and 20 American, women and men. **Emma** (British, woman) is the default. Pick one and press **Hear it** to preview it. The choice is saved, applies to spoken replies straight away, and is used by the companion device too.
+
+All of them are the stock Kokoro voices that come with the speech model, so nothing new is downloaded. The list shows English voices only because hearing is set to English. JazAI does not copy or imitate any real person's voice.
+
 ## Privacy and safety
 
 - The microphone is open only while you hold the button (30 seconds at most). Nothing is saved to disk.

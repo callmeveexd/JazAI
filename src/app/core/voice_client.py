@@ -19,6 +19,37 @@ import requests
 PORT = 3910
 BASE = "http://127.0.0.1:%d" % PORT
 _TIMEOUT = 5
+DEFAULT_VOICE = "bf_emma"
+
+# Same list as voice/jazai_voice_helper.py (a test keeps them equal). Stock Kokoro voices that speak English: (id, name, accent, gender). The first one is the default.
+VOICES = (
+    ("bf_emma", "Emma", "British", "woman"), ("bf_alice", "Alice", "British", "woman"),
+    ("bf_isabella", "Isabella", "British", "woman"), ("bf_lily", "Lily", "British", "woman"),
+    ("bm_daniel", "Daniel", "British", "man"), ("bm_fable", "Fable", "British", "man"),
+    ("bm_george", "George", "British", "man"), ("bm_lewis", "Lewis", "British", "man"),
+    ("af_alloy", "Alloy", "American", "woman"), ("af_aoede", "Aoede", "American", "woman"),
+    ("af_bella", "Bella", "American", "woman"), ("af_heart", "Heart", "American", "woman"),
+    ("af_jessica", "Jessica", "American", "woman"), ("af_kore", "Kore", "American", "woman"),
+    ("af_nicole", "Nicole", "American", "woman"), ("af_nova", "Nova", "American", "woman"),
+    ("af_river", "River", "American", "woman"), ("af_sarah", "Sarah", "American", "woman"),
+    ("af_sky", "Sky", "American", "woman"), ("am_adam", "Adam", "American", "man"),
+    ("am_echo", "Echo", "American", "man"), ("am_eric", "Eric", "American", "man"),
+    ("am_fenrir", "Fenrir", "American", "man"), ("am_liam", "Liam", "American", "man"),
+    ("am_michael", "Michael", "American", "man"), ("am_onyx", "Onyx", "American", "man"),
+    ("am_puck", "Puck", "American", "man"), ("am_santa", "Santa", "American", "man"),
+)
+VOICE_IDS = frozenset(entry[0] for entry in VOICES)
+
+
+def valid_voice(voice):
+    return isinstance(voice, str) and voice in VOICE_IDS
+
+
+def voice_label(voice):
+    for vid, name, accent, gender in VOICES:
+        if vid == voice:
+            return "%s - %s, %s%s" % (name, accent, gender, " (default)" if vid == DEFAULT_VOICE else "")
+    return str(voice)
 
 
 class VoiceError(Exception):
@@ -50,16 +81,24 @@ def helper_script() -> Path:
 def load_settings() -> dict:
     try:
         data = json.loads(settings_file().read_text(encoding="utf-8-sig"))
-        return {"speak_replies": bool(data.get("speak_replies", False))}
+        voice = data.get("voice")
+        return {"speak_replies": bool(data.get("speak_replies", False)),
+                "voice": voice if valid_voice(voice) else DEFAULT_VOICE}
     except (OSError, ValueError, AttributeError, TypeError):
-        return {"speak_replies": False}
+        return {"speak_replies": False, "voice": DEFAULT_VOICE}
 
 
 def save_settings(settings: dict) -> None:
+    """Saves the keys you pass and keeps the others (speak_replies, voice)."""
+    merged = load_settings()
+    if "speak_replies" in settings:
+        merged["speak_replies"] = bool(settings["speak_replies"])
+    if "voice" in settings:
+        merged["voice"] = settings["voice"] if valid_voice(settings["voice"]) else DEFAULT_VOICE
     path = settings_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"speak_replies": bool(settings.get("speak_replies"))}, indent=4), encoding="utf-8")
+    temporary.write_text(json.dumps(merged, indent=4), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -105,7 +144,8 @@ def start_helper(register=None, wait: float = 20.0) -> bool:
         return False
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        process = subprocess.Popen([str(voice_python()), str(helper_script())], creationflags=flags)
+        process = subprocess.Popen([str(voice_python()), str(helper_script()), "--voice", load_settings()["voice"]],
+                                   creationflags=flags)
     except OSError:
         return False
     if register:
@@ -118,8 +158,16 @@ def start_helper(register=None, wait: float = 20.0) -> bool:
     return False
 
 
-def speak(text: str) -> None:
-    _call("POST", "/speak", {"text": text[:4000]})
+def speak(text: str, voice: str | None = None) -> None:
+    body = {"text": text[:4000]}
+    if voice:
+        body["voice"] = voice
+    _call("POST", "/speak", body)
+
+
+def set_voice(voice: str) -> None:
+    """Switch the running helper to another voice (also used for the companion device)."""
+    _call("POST", "/voice", {"voice": voice})
 
 
 def stop_speaking() -> None:
