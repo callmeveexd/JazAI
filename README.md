@@ -1,6 +1,6 @@
 # JazAI
 
-A private AI assistant that runs entirely on your own Windows PC. It chats with a local model, remembers things only when you allow it, can listen and speak, and keeps a 3D map of what it remembers.
+A private AI assistant that runs entirely on your own Windows PC (Linux and macOS are planned). It chats with a local model, remembers things only when you allow it, can listen and speak, and keeps a 3D map of what it remembers.
 
 > **Status:** early public release (version 0.1.x), tested mostly on one computer. Everything under **What it does** works today. Everything under **Planned** is not built yet.
 
@@ -86,6 +86,7 @@ Free code signing for the Windows installer is provided by [SignPath.io](https:/
 None of these is finished.
 
 - [ ] **Test the companion firmware on real hardware** and add touch input to it.
+- [ ] **Linux and macOS versions.** JazAI runs on Windows only today (the installer, the paths it uses and the safe-command list are Windows-specific). Porting them is planned but not started, and there is no date.
 - [ ] **Code-signed installer**, so Windows SmartScreen stops warning. Free signing has been applied for (see Code signing policy).
 
 ## For developers
