@@ -11,10 +11,12 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QSlider, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPushButton, QSlider, QTabWidget, QTextEdit, QVBoxLayout,
+                               QWidget)
 
-from app.core import brain_graph
+from app.core import brain_copy, brain_graph
+from app.ui.brain_copy_dialog import CopyDialog
 
 
 class MinimizeButton(QPushButton):
@@ -498,8 +500,9 @@ QFrame#panel QTabBar::tab:selected { color: #e8eaf0; border-bottom: 2px solid #4
 class BrainPage(QWidget):
     """Brain map filling the page, with a brain picker (left) and the chat (right) on top of it."""
 
-    def __init__(self, current_bank, base_url, chat_document, submit, run_task, parent=None):
+    def __init__(self, current_bank, base_url, chat_document, submit, run_task, parent=None, retain=None):
         super().__init__(parent)
+        self.retain = retain  # retain(bank_id, content, context, tags); None turns copying off
         self.current_bank = current_bank
         self.base_url = base_url
         self.submit = submit
@@ -549,6 +552,12 @@ class BrainPage(QWidget):
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.reload)
         bl.addWidget(refresh)
+        self.copy_button = QPushButton("Copy memories to this brain...")
+        self.copy_button.setToolTip("Pick memories from another brain and add copies here. It asks before copying and never changes the other brain.")
+        self.copy_button.setEnabled(False)
+        self.copy_button.setVisible(retain is not None)
+        self.copy_button.clicked.connect(self.open_copy)
+        bl.addWidget(self.copy_button)
         self.picker.setFixedWidth(250)
         self.build_explore()
 
@@ -692,6 +701,75 @@ class BrainPage(QWidget):
         self.fit_picker()
         QTimer.singleShot(0, self.fit_picker)
         QTimer.singleShot(250, self.fit_picker)
+        self.copy_button.setEnabled(self.retain is not None and bool(self.other_brains()))
+
+    # ---- copy memories from another brain into this one (always asks first)
+    def other_brains(self):
+        return [b for b in self.available if b["id"] != self.current_bank and b["count"] > 0]
+
+    def open_copy(self, *_):
+        if self.retain is None:
+            return
+        others = self.other_brains()
+        if not others:
+            self.status.setText("There is no other brain with memories to copy from.")
+            return
+        if len(others) == 1:
+            chosen = others[0]
+        else:
+            names = ["%s (%d)" % (b["name"], b["count"]) for b in others]
+            name, ok = QInputDialog.getItem(self, "Copy memories", "Copy from which brain?", names, 0, False)
+            if not ok:
+                return
+            chosen = others[names.index(name)]
+        self.status.setText("Reading %s..." % chosen["name"])
+        base, here = self.base_url, self.current_bank
+
+        def work(_progress=None):
+            return chosen, brain_copy.candidates(brain_copy.read_brain(chosen["id"], base), brain_copy.read_brain(here, base))
+
+        self.run_task(work, self._copy_loaded, self._copy_failed)
+
+    def _copy_loaded(self, result):
+        source, items = result
+        self.status.setText("")
+        if not items:
+            self.status.setText("That brain has no memories to copy.")
+            return
+        dialog = CopyDialog(source["name"], items, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        chosen = dialog.ticked()
+        if chosen and self.confirm_copy(source["name"], len(chosen)):
+            self.start_copy(source, chosen)
+
+    def confirm_copy(self, source_name, count):
+        """The last question before anything is written. Replaced in tests."""
+        words = "%d memory" % count if count == 1 else "%d memories" % count
+        answer = QMessageBox.question(
+            self, "Copy memories?",
+            "Add copies of %s from \"%s\" to this brain?\n\nThe other brain is not changed. Copies are added to "
+            "this brain and stay here until you remove them in Hindsight." % (words, source_name),
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        return answer == QMessageBox.Yes
+
+    def start_copy(self, source, chosen):
+        if self.retain is None:
+            return
+        self.status.setText("Copying %d memories..." % len(chosen))
+        retain, here, name = self.retain, self.current_bank, source["name"]
+
+        def work(_progress=None):
+            return brain_copy.copy_memories(retain, here, source["id"], chosen, name)
+
+        self.run_task(work, self._copy_done, self._copy_failed)
+
+    def _copy_done(self, result):
+        self.status.setText(brain_copy.summary(result))
+        self.reload()
+
+    def _copy_failed(self, error):
+        self.status.setText("Could not copy: %s" % str(error)[:160])
 
     def _toggle(self, bank_id, on):
         (self.picked.add if on else self.picked.discard)(bank_id)

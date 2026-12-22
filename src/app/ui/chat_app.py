@@ -530,12 +530,20 @@ class JazAIWindow(QMainWindow):
             self.chat_display.document(),
             self.brain_submit,
             self.run_voice_task,
+            retain=self.brain_retain,
         )
         self.pages.addWidget(self.brain_page)
 
     def brain_submit(self, text):
         self.chat_input.setText(text)
         self.send_message()
+
+    def brain_retain(self, bank_id, content, context, tags):
+        # Only ever writes into the brain JazAI is using (copying memories from another brain).
+        if bank_id != self.engine.bank_id:
+            raise ValueError("Memories can only be copied into this brain.")
+        self.engine.initialize_memory_bank()
+        self.engine.memory.retain(bank_id=bank_id, content=content, context=context, tags=tags)
 
     def refresh_brain_soon(self):
         if self.pages.currentIndex() == 1:

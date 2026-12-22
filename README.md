@@ -43,7 +43,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 **See what it is doing**
 - **Status ring and orb**: online, listening, thinking or speaking, and which model is in use. Swap the ring for an animated orb ([docs/hud.md](docs/hud.md)).
 - **Pop-out orb with quick chat**: the orb can live on your desktop as its own always-on-top window. Click it to open a small chat panel next to it, type or hold **Talk**, and read the reply, even when the main window is minimized. Double-click opens the main window ([docs/sprite.md](docs/sprite.md)).
-- **Brain map**: a 3D map of what JazAI remembers. Drag to rotate, search, filter, read a memory in full, and shift-click two memories to trace the path between them. Tick other brains to view them together (view only) ([docs/brain.md](docs/brain.md), [docs/brain-explore.md](docs/brain-explore.md)).
+- **Brain map**: a 3D map of what JazAI remembers. Drag to rotate, search, filter, read a memory in full, and shift-click two memories to trace the path between them. Tick other brains to view them together, and copy chosen memories into this brain with a button that asks first ([docs/brain.md](docs/brain.md), [docs/brain-explore.md](docs/brain-explore.md)).
 
 **Get things done**
 - **Safe commands** (typed or spoken): open apps, folders and websites from a list you control, time and date, timers, volume and media keys. Each new action asks first and everything is logged ([docs/commands.md](docs/commands.md)).
@@ -78,7 +78,6 @@ None of these is finished.
 
 - [ ] **ESP32 companion firmware** for a round ESP32-S3 board with a screen, microphone and speaker (first target: Waveshare ESP32-S3 Touch AMOLED 1.75"), so a real device shows the orb and talks through JazAI.
 - [ ] **Code-signed installer**, so Windows SmartScreen stops warning.
-- [ ] **Copy memories between brains**: a separate step that asks first. Today other brains can only be viewed.
 
 ## For developers
 
