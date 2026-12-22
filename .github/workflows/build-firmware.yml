@@ -28,8 +28,19 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install "esp32:esp32@${{ inputs.core_version || '3.3.11' }}"
-          arduino-cli lib install "GFX Library for Arduino@1.6.4"
           arduino-cli lib install "ArduinoJson"
+
+      # The registry copy of GFX Library for Arduino 1.6.4 does not build with core 3.3.x.
+      # Waveshare ships a patched copy with the same version number; use that exact commit.
+      - name: Install Waveshare's patched GFX library
+        run: |
+          git clone --quiet --filter=blob:none --sparse https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75C waveshare
+          cd waveshare
+          git checkout --quiet c2f5ee1bc721417e126f26630eef7ad45d19d56c
+          git sparse-checkout set examples/arduino/libraries/GFX_Library_for_Arduino
+          mkdir -p "$HOME/Arduino/libraries"
+          cp -r examples/arduino/libraries/GFX_Library_for_Arduino "$HOME/Arduino/libraries/"
+          grep -c "ESP_ARDUINO_VERSION_MINOR >= 3" "$HOME/Arduino/libraries/GFX_Library_for_Arduino/src/databus/Arduino_ESP32SPI.cpp"
 
       - name: Compile
         run: |

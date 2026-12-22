@@ -27,6 +27,12 @@ class Folder(unittest.TestCase):
         self.assertIn("firmware/JazAI_Companion", flow)
         self.assertIn("merged.bin", flow)
 
+    def test_workflow_uses_valid_board_options_and_patched_gfx(self):
+        flow = (ROOT / ".github" / "workflows" / "build-firmware.yml").read_text(encoding="utf-8")
+        self.assertIn("PartitionScheme=app3M_fat9M_16MB", flow)   # default_16MB does not exist for ESP32-S3
+        self.assertNotIn('lib install "GFX Library', flow)        # the registry copy does not build on core 3.3.x
+        self.assertRegex(flow, r"git checkout --quiet [0-9a-f]{40}")
+
 
 class Pins(unittest.TestCase):
     def define(self, name):

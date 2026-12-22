@@ -72,7 +72,7 @@ bool lastButton = true;
 WebServer web(80);
 char apName[24], apPass[12];
 
-static void touch() {
+static void wakeScreen() {
   lastActivity = millis();
   if (dimmed) { panel->setBrightness(BRIGHTNESS_ACTIVE); dimmed = false; }
 }
@@ -258,7 +258,7 @@ void onText(const uint8_t *payload, size_t len) {
   JsonDocument doc;
   if (deserializeJson(doc, (const char *)payload, len)) return;
   const char *type = doc["type"] | "";
-  touch();
+  wakeScreen();
   if (!strcmp(type, "pairing")) {
     pairingShown = true;
   } else if (!strcmp(type, "welcome")) {
@@ -320,7 +320,7 @@ void wsPoll() {
 // ------------------------------------------------------------------ listening
 void startListening() {
   if (!paired || !audioOk) return;
-  touch();
+  wakeScreen();
   playing = false;
   listening = true; speechSeen = false; quietSince = 0; listenStart = millis();
   face = FACE_LISTENING;
@@ -547,7 +547,7 @@ void buttonTick() {
     lastButtonChange = now;
     lastButton = b;
     if (!b) {   // pressed
-      touch();
+      wakeScreen();
       if (mode == MODE_RUN && paired) {
         if (listening) stopListening(); else startListening();
       }

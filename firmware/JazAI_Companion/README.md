@@ -53,8 +53,9 @@ the workflow (or in Arduino IDE).
 
 ## Build it yourself (optional)
 
-Arduino IDE with the **esp32 by Espressif** board package 3.3.x, and the libraries **GFX Library for Arduino 1.6.4** and
-**ArduinoJson 7**. Board **ESP32S3 Dev Module**, PSRAM **OPI PSRAM**, Flash size **16MB**, partition scheme **16M Flash
+Arduino IDE with the **esp32 by Espressif** board package 3.3.x, and the library **ArduinoJson 7**. Also use Waveshare's patched copy of
+**GFX Library for Arduino** (folder `examples/arduino/libraries/GFX_Library_for_Arduino` in their 1.75C repository); the
+version in the Arduino library manager does not build with board package 3.3.x. Board **ESP32S3 Dev Module**, PSRAM **OPI PSRAM**, Flash size **16MB**, partition scheme **16M Flash
 (3MB APP/9.9MB FATFS)**, USB CDC on boot **Enabled**. The workflow in `.github/workflows/build-firmware.yml` is the
 exact recipe.
 
@@ -83,4 +84,4 @@ speaker data 8, amplifier enable 46; BOOT button GPIO 0.
 
 `es7210.*`, `audio_hal.h` (Espressif, MIT-style licence in the file header) and `es8311.*`, `es8311_reg.h`
 (Espressif, Apache-2.0) are Waveshare's example drivers for the two audio chips, unchanged. Libraries used:
-GFX Library for Arduino (BSD), ArduinoJson (MIT). The rest is part of JazAI (MIT).
+GFX Library for Arduino (BSD, Waveshare's patched copy is downloaded at build time), ArduinoJson (MIT). The rest is part of JazAI (MIT).
