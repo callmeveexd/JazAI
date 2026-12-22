@@ -1,0 +1,141 @@
+# Builds JazAI-Setup-<version>.exe from this repository on GitHub's own Windows machines.
+# Run it by hand: Actions > Build installer > Run workflow, after the release is published
+# and the installer is pinned to it (tools/pin_release.py). Nothing here publishes anything
+# unless you tick "attach_to_release".
+#
+# If a SignPath project is set up (repository variable SIGNPATH_ORGANIZATION_ID and secret
+# SIGNPATH_API_TOKEN), the exe is sent for signing and each request waits for a person to
+# approve it. Without them the unsigned exe is produced as before. See docs/code-signing.md.
+name: Build installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to build, for example 0.1.10 (already published and pinned)"
+        required: true
+      attach_to_release:
+        description: "Attach the finished installer and checksum to the GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # only used by the optional "attach to release" step
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          path: JazAI
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Check the version
+        shell: pwsh
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION_INPUT -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,4}$') { throw "Version must look like 0.1.10." }
+          $version = (Get-Content JazAI/VERSION -Raw).Trim()
+          if ($version -ne $env:VERSION_INPUT) { throw "VERSION in the repository is $version, not $($env:VERSION_INPUT)." }
+          $lock = Get-Content JazAI/setup/components.lock.json -Raw | ConvertFrom-Json
+          if ($lock.app.version -ne $version) { throw "The installer is pinned to $($lock.app.version). Run tools/pin_release.py $version and commit it first." }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Check that CHANGELOG.md describes this release and keep its notes
+        shell: pwsh
+        run: python JazAI/tools/release_notes.py "$env:VERSION" | Out-File -FilePath "$env:GITHUB_WORKSPACE/release-notes.md" -Encoding utf8
+
+      - name: Run the installer tests
+        shell: pwsh
+        working-directory: JazAI/setup
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --disable-pip-version-check --quiet requests==2.34.2 PySide6-Essentials==6.12.1
+          python -m unittest test_jazai_setup test_gui test_installer_stub
+
+      - name: Fetch the pinned components (checksums are checked)
+        shell: pwsh
+        run: python JazAI/tools/fetch_components.py --out "$env:GITHUB_WORKSPACE/JazAI-Releases"
+
+      - name: Build the trimmed Ollama package from the official zip
+        shell: pwsh
+        run: python JazAI/tools/build_ollama_cpu.py --out "$env:GITHUB_WORKSPACE/JazAI-Releases"
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $env:JAZAI_PYTHON = (Get-Command python).Source
+          powershell -ExecutionPolicy Bypass -File JazAI/tools/build_installer.ps1
+          if ($LASTEXITCODE -ne 0) { throw "The installer build failed." }
+
+      - name: Keep the unsigned installer
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: JazAI-Setup-unsigned
+          path: JazAI-Releases/JazAI-Setup-${{ env.VERSION }}.exe
+
+      - name: Ask SignPath to sign it (a person approves each release)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'JazAI' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Choose the final installer and write its checksum
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE "dist"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $name = "JazAI-Setup-$($env:VERSION).exe"
+          $built = Join-Path $env:GITHUB_WORKSPACE "JazAI-Releases/$name"
+          if (Test-Path "signed") {
+            Get-ChildItem signed -Recurse -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath signed -Force }
+            $signed = Get-ChildItem signed -Recurse -Filter $name | Select-Object -First 1
+            if (-not $signed) { throw "SignPath returned no $name." }
+            $sig = Get-AuthenticodeSignature $signed.FullName
+            if ($sig.Status -ne "Valid") { throw "The signature on $name is $($sig.Status)." }
+            Copy-Item $signed.FullName (Join-Path $out $name)
+            Write-Host "Signed by: $($sig.SignerCertificate.Subject)"
+          } else {
+            Copy-Item $built (Join-Path $out $name)
+            Write-Host "No signing service configured; this installer is unsigned." -ForegroundColor Yellow
+          }
+          $hash = (Get-FileHash (Join-Path $out $name) -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText((Join-Path $out "$name.sha256"), "$hash  $name`n", (New-Object System.Text.UTF8Encoding($false)))
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE "release-notes.md") $out
+          Write-Host "SHA-256 $hash"
+
+      - name: Keep the finished installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: JazAI-Setup-${{ env.VERSION }}
+          path: dist/*
+
+      - name: Attach to the GitHub release (only if you ticked it)
+        if: ${{ inputs.attach_to_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = "v$($env:VERSION)"
+          gh release upload $tag "dist/JazAI-Setup-$($env:VERSION).exe" "dist/JazAI-Setup-$($env:VERSION).exe.sha256"

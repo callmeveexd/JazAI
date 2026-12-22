@@ -68,16 +68,25 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 
 - The model and the memory service run on your computer.
 - With the Observation Lock on, new messages are not saved. Existing memory can still be used to answer.
-- On its own, JazAI contacts GitHub (to see if a new release exists; nothing about you is sent) and nothing else. The Kiwix catalog is searched only when you click its button, and a website teardown reads only the site you name, after you say yes.
+- On its own, JazAI contacts GitHub (to see if a new release exists; nothing about you is sent) and nothing else. The Kiwix catalog is searched only when you click its button, and a website teardown reads only the site you name, after you say yes. A calendar link you add is read every 30 minutes. Everything JazAI can contact is listed in [docs/privacy.md](docs/privacy.md).
 - Voice runs on your PC. Setup downloads the speech models once; after that no audio leaves it.
 - Replies from the model can never trigger commands, reminders or teardowns: those are recognized by plain rules in what you type or say.
+
+## Code signing policy
+
+Free code signing for the Windows installer is provided by [SignPath.io](https://signpath.io), with a certificate from the [SignPath Foundation](https://signpath.org). **Status: applied for, not yet approved. Until it is approved the installer is unsigned.**
+
+- The installer is built automatically on GitHub's servers from this repository ([workflow](.github/workflows/build-installer.yml)), and a release is signed only after the maintainer approves the signing request.
+- Roles: author, reviewer and approver are all [callmeveexd](https://github.com/callmeveexd), the project's only maintainer.
+- Privacy: JazAI sends no personal data anywhere. See [docs/privacy.md](docs/privacy.md) for everything it can contact.
+- More: [docs/code-signing.md](docs/code-signing.md).
 
 ## Planned
 
 None of these is finished.
 
 - [ ] **ESP32 companion firmware** for a round ESP32-S3 board with a screen, microphone and speaker (first target: Waveshare ESP32-S3 Touch AMOLED 1.75"), so a real device shows the orb and talks through JazAI.
-- [ ] **Code-signed installer**, so Windows SmartScreen stops warning.
+- [ ] **Code-signed installer**, so Windows SmartScreen stops warning. Free signing has been applied for (see Code signing policy).
 
 ## For developers
 
@@ -86,7 +95,7 @@ $env:PYTHONPATH = "src"
 py -m unittest discover -s tests
 ```
 
-Release steps are in [setup/README.md](setup/README.md). Notes on the Knowledge Library's optional `.zim` helper: `py -m pip install -r requirements-knowledge-library.txt`; its database is stored in `%LOCALAPPDATA%\JazAI\data\knowledge`, outside this repository.
+Release steps are in [setup/README.md](setup/README.md); what changed in each release is in [CHANGELOG.md](CHANGELOG.md); how the installer is built and signed is in [docs/code-signing.md](docs/code-signing.md). Notes on the Knowledge Library's optional `.zim` helper: `py -m pip install -r requirements-knowledge-library.txt`; its database is stored in `%LOCALAPPDATA%\JazAI\data\knowledge`, outside this repository.
 
 ## License
 

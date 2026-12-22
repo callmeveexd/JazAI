@@ -8,7 +8,7 @@ $work = Join-Path (Split-Path $repo -Parent) "JazAI-Build"
 $out = Join-Path (Split-Path $repo -Parent) "JazAI-Releases"
 New-Item -ItemType Directory -Force -Path $work, $out | Out-Null
 $venv = Join-Path $work "venv"
-if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) { py -m venv $venv }
+if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) { if ($env:JAZAI_PYTHON) { & $env:JAZAI_PYTHON -m venv $venv } else { py -m venv $venv } }
 $python = Join-Path $venv "Scripts\python.exe"
 & $python -m pip install --disable-pip-version-check --quiet "pyinstaller==6.19.0"
 if ($LASTEXITCODE -ne 0) { Write-Host "Could not install PyInstaller." -ForegroundColor Red; exit 1 }
@@ -31,9 +31,13 @@ foreach ($name in @("python", "python313", "app")) {
   $extra += @("--add-data", "$file;.")
   Write-Host "Carrying $($entry.file)"
 }
+$vinfo = Join-Path $work "version-info.txt"
+& $python (Join-Path $repo "tools\make_version_info.py") $version $vinfo
+if ($LASTEXITCODE -ne 0) { Write-Host "Could not write the version information." -ForegroundColor Red; exit 1 }
 $name = "JazAI-Setup-$version"
 & $python -m PyInstaller --noconfirm --clean --onefile --console --name $name `
   --distpath $out --workpath (Join-Path $work "build") --specpath (Join-Path $work "spec") `
+  --version-file $vinfo `
   --add-data "$setup\JazAI-Setup.ps1;." --add-data "$setup\jazai_setup.py;." `
   --add-data "$setup\jazai_setup_gui.py;." --add-data "$setup\components.lock.json;." `
   @extra `
