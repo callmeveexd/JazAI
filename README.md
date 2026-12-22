@@ -102,3 +102,7 @@ Release steps are in [setup/README.md](setup/README.md); what changed in each re
 JazAI is released under the [MIT License](LICENSE). The bundled Ollama is MIT licensed too; its licence ships inside the package.
 
 The optional `.zim` import helper (`src/app/core/zim_helper.py`) uses `libzim`, which is licensed GPL-3.0-or-later. It runs as a separate process and is not required to use JazAI. See [src/app/core/ZIM_HELPER_LICENSE.txt](src/app/core/ZIM_HELPER_LICENSE.txt).
+
+## Notice
+
+JazAI is designed, directed, tested and published by callmeveexd, who decides what it does and reviews every change before it is pushed. It is built with the help of Claude, Anthropic's AI assistant, used as a coding assistant: for debugging and integrating Ollama and Hindsight with JazAI.
