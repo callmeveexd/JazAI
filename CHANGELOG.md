@@ -6,6 +6,7 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- **A clearer memory bank.** JazAI now tells its memory what is worth keeping (lasting facts, not small talk or secrets), adds four standing rules, labels each memory with the device (and the person and room when set), and stores each message as a dated line. Older memories are not changed, a mission you wrote yourself is kept, and it costs no extra processing. See `docs/memory-profile.md`.
 - **Companion board firmware.** Firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C: set up Wi-Fi from your phone, pair with the 6-digit code, press BOOT to talk, and the round screen shows idle, listening, thinking and speaking faces. A GitHub workflow builds the flashable file. First version, not yet tested on real hardware.
 - **Choose JazAI's voice.** Settings > Voice has a list of 28 stock English voices (British and American, women and men) with a Hear it button. Emma stays the default. The companion device uses the same voice.
 - **Copy memories between brains.** On the Brain page, pick memories from another brain and copy them into this one after a confirmation. The other brain is never changed and duplicates are skipped.

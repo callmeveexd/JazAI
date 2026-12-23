@@ -6,6 +6,7 @@ from aiohttp import ClientResponseError
 from hindsight_client import Hindsight
 from app.core.knowledge_library import KnowledgeLibrary
 from app.core import persona
+from app.core import memory_profile
 
 
 MAX_CONVERSATION_MESSAGES = 20
@@ -97,6 +98,10 @@ class JazAIEngine:
 
         self.memory_initialized = False
 
+        # Who, where and on what the messages come from (labels on each memory).
+        self.memory_scope = memory_profile.default_scope()
+        self.profile_applied = False
+
         self.system_prompt = """
 You are JazAI, a helpful personal AI assistant.
 
@@ -131,6 +136,7 @@ You are JazAI, a personal AI assistant.
             )
 
             self.memory_initialized = True
+            self._apply_memory_profile()
 
             return True
 
@@ -145,9 +151,8 @@ You are JazAI, a personal AI assistant.
         # Create only this installation's own bank.
         self.memory.create_bank(
             bank_id=self.bank_id,
-            reflect_mission=(
-                "A private memory bank for this JazAI installation."
-            ),
+            reflect_mission=memory_profile.REFLECT_MISSION,
+            retain_mission=memory_profile.RETAIN_MISSION,
             enable_observations=False
         )
 
@@ -157,8 +162,29 @@ You are JazAI, a personal AI assistant.
         )
 
         self.memory_initialized = True
+        self._apply_memory_profile()
 
         return True
+
+    def set_memory_scope(self, person=None, device=None, room=None):
+        """Say who is talking, on which device and in which room.
+
+        The labels are added to each memory saved from now on.
+        """
+        self.memory_scope = memory_profile.make_scope(person, device, room)
+
+    def _apply_memory_profile(self):
+        # Once per start. Failing here never stops JazAI from using memory.
+        if getattr(self, "profile_applied", False):
+            return
+        self.profile_applied = True
+
+        try:
+            changed = memory_profile.apply_profile(self.memory, self.bank_id)
+            if changed:
+                print("Memory profile applied:", ", ".join(changed))
+        except Exception as error:
+            print("Memory profile warning:", error)
 
     def check_ollama(self):
 
@@ -230,14 +256,17 @@ You are JazAI, a personal AI assistant.
 
             self.initialize_memory_bank()
 
+            scope = getattr(self, "memory_scope", None)
+            if not scope:
+                scope = memory_profile.default_scope()
+            when = memory_profile.now()
+
             self.memory.retain(
                 bank_id=self.bank_id,
-                content=f"User message: {user_message}",
-                context=(
-                    "Message provided directly by the user "
-                    "during a JazAI conversation."
-                ),
-                tags=["jazai", "user-conversation"]
+                content=memory_profile.event_text(user_message, when, scope),
+                context=memory_profile.event_context(scope),
+                timestamp=when,
+                tags=memory_profile.scope_tags(scope)
             )
 
             return True
