@@ -249,10 +249,20 @@ class VoiceStepTests(Base):
     def test_voice_failure_never_breaks_the_install(self):
         ctx = make_ctx(self.tmp)
         self.app_with_voice(ctx)
-        with mock.patch.object(js, "find_voice_python", return_value=None), mock.patch.object(js.shutil, "which", return_value=None):
-            js.step_voice(ctx)  # must not raise
+        with mock.patch.object(js, "find_voice_python", return_value=None), mock.patch.object(js.shutil, "which", return_value=None), \
+                mock.patch.object(js, "fetch", side_effect=OSError("offline")), mock.patch.object(js, "run") as run:
+            js.step_voice(ctx)  # must not raise, and must not download or run anything real
+        run.assert_not_called()
         with mock.patch.object(js, "find_voice_python", return_value="p"), mock.patch.object(js, "run", side_effect=js.SetupError("pip failed")):
             js.step_voice(ctx)
+
+    def test_a_dropped_connection_never_breaks_the_install(self):
+        ctx = make_ctx(self.tmp)
+        self.app_with_voice(ctx)
+        with mock.patch.object(js, "find_voice_python", return_value=None), \
+                mock.patch.object(js, "fetch", side_effect=TimeoutError("timed out")), mock.patch.object(js, "run") as run:
+            js.step_voice(ctx)  # must not raise
+        run.assert_not_called()
 
     def test_old_app_without_voice_is_skipped(self):
         ctx = make_ctx(self.tmp)

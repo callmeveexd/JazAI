@@ -1,4 +1,4 @@
-import hashlib, io, json, os, sys, tempfile, time, unittest, zipfile
+import hashlib, io, os, sys, tempfile, unittest, zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from app.core import updater as u, apply_update as a

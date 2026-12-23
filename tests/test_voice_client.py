@@ -1,4 +1,4 @@
-import json, os, sys, tempfile, threading, unittest
+import os, sys, tempfile, threading, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src")); sys.path.insert(0, str(ROOT / "voice")); sys.path.insert(0, str(Path(__file__).parent))

@@ -1,6 +1,5 @@
-import os, sys, tempfile, unittest
+import os, tempfile, unittest
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
-from pathlib import Path
 from unittest import mock
 
 tmp = tempfile.mkdtemp()

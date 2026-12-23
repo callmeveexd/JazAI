@@ -6,6 +6,11 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-22
+
+- **Setup no longer stops if the voice download fails.** A dropped connection or timeout while fetching the extra Python for the optional voice step now just skips voice (Repair can retry) instead of ending the whole install before the desktop shortcut and final checks.
+- **Safer setup tests.** A setup test could download and run a real Python installer when the computer was online. It is now fully mocked, and a new test covers a dropped connection.
+- Tidied unused imports in the tests.
 - **A clearer memory bank.** JazAI now tells its memory what is worth keeping (lasting facts, not small talk or secrets), adds four standing rules, labels each memory with the device (and the person and room when set), and stores each message as a dated line. Older memories are not changed, a mission you wrote yourself is kept, and it costs no extra processing. See `docs/memory-profile.md`.
 - **Companion board firmware.** Firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C: set up Wi-Fi from your phone, pair with the 6-digit code, press BOOT to talk, and the round screen shows idle, listening, thinking and speaking faces. A GitHub workflow builds the flashable file. First version, not yet tested on real hardware.
 - **Choose JazAI's voice.** Settings > Voice has a list of 28 stock English voices (British and American, women and men) with a Hear it button. Emma stays the default. The companion device uses the same voice.

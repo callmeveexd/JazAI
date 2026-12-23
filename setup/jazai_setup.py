@@ -643,7 +643,7 @@ def step_voice(ctx):
         run(ctx, [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check",
                   *offline_pip_args(ctx, "voice-wheels"), "-r", str(requirements)])
         run(ctx, [str(venv_python), str(helper), "--setup"])
-    except SetupError as error:
+    except (SetupError, OSError) as error:   # OSError covers a dropped connection or timeout while downloading
         ctx.log("  Voice was not set up: %s" % error)
         ctx.log("  JazAI works without it. Run Repair later to try again.")
 

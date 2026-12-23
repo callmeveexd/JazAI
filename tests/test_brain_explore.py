@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from app.core import brain_graph
 
 try:
-    from PySide6.QtCore import QCoreApplication, QPointF, Qt
+    from PySide6.QtCore import QPointF, Qt
     from PySide6.QtGui import QTextDocument
     from PySide6.QtWidgets import QApplication
     from app.ui import brain_view
