@@ -6,6 +6,10 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- **Voice setup works on newer PCs.** The speech files are now downloaded using the certificate checking built into Windows. Before, a missing root certificate stopped the download with `CERTIFICATE_VERIFY_FAILED` and left JazAI silent.
+- **Faster replies.** JazAI asks the model to answer directly instead of writing long hidden reasoning first, which could take minutes on a computer without a graphics card.
+- **Clearer messages.** If the model takes too long, JazAI says so and suggests a smaller one. If the speech files are missing, the talk button and Settings > Voice say so and point to Repair.
+
 ## [0.1.10] - 2026-12-22
 
 - **Setup no longer stops if the voice download fails.** A dropped connection or timeout while fetching the extra Python for the optional voice step now just skips voice (Repair can retry) instead of ending the whole install before the desktop shortcut and final checks.

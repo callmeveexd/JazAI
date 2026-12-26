@@ -15,6 +15,8 @@ powershell -ExecutionPolicy Bypass -File voice\setup_voice.ps1
 
 Add `-InstallPython` if you have no Python 3.12 or 3.13 (it installs 3.13 with winget). It builds a separate environment in `%LOCALAPPDATA%\JazAI\voice` and downloads about 400 MB of speech models, checked against pinned checksums. JazAI itself keeps using its own Python.
 
+If the download stops with `CERTIFICATE_VERIFY_FAILED`, update JazAI and run the setup again. If the talk button says "Voice files missing", choose Repair in JazAI Setup.
+
 ## Use it
 
 - **Hold to talk** (Chat page): hold the button, speak, let go. The words are typed into the chat and sent.

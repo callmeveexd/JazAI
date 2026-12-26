@@ -475,6 +475,20 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def use_system_certificates():
+    """Check secure connections with the operating system instead of Python's own list.
+
+    Python only sees root certificates that Windows has already stored, so on a new PC a
+    download can fail with CERTIFICATE_VERIFY_FAILED. Checking stays fully on either way.
+    """
+    try:
+        import truststore
+        truststore.inject_into_ssl()
+        return True
+    except Exception:   # not installed or not supported: keep Python's normal checking
+        return False
+
+
 def download_models(folder):
     folder.mkdir(parents=True, exist_ok=True)
     for name, (digest, _size) in MODEL_FILES.items():
@@ -503,6 +517,7 @@ def main(argv=None):
     parser.add_argument("--voice", default=DEFAULT_VOICE)
     args = parser.parse_args(argv)
 
+    use_system_certificates()
     folder = models_dir()
     if args.setup:
         download_models(folder)

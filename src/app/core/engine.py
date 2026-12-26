@@ -10,6 +10,7 @@ from app.core import memory_profile
 
 
 MAX_CONVERSATION_MESSAGES = 20
+REPLY_TIMEOUT_SECONDS = 300
 
 
 class _ThreadBoundMemory:
@@ -321,15 +322,24 @@ You are JazAI, a personal AI assistant.
             "content": user_message
         })
 
-        response = requests.post(
-            self.ollama_url,
-            json={
-                "model": self.model,
-                "messages": messages,
-                "stream": False
-            },
-            timeout=300
-        )
+        try:
+            response = requests.post(
+                self.ollama_url,
+                json={
+                    "model": self.model,
+                    "messages": messages,
+                    "stream": False,
+                    # Hidden reasoning can take minutes on a computer without a graphics card.
+                    "think": False
+                },
+                timeout=REPLY_TIMEOUT_SECONDS
+            )
+        except requests.exceptions.ReadTimeout as error:
+            raise RuntimeError(
+                "The AI model (%s) did not answer within %d minutes. It may be too large for "
+                "this computer. Pick a smaller one in Settings > Model, then restart JazAI."
+                % (self.model, REPLY_TIMEOUT_SECONDS // 60)
+            ) from error
 
         response.raise_for_status()
 

@@ -1018,6 +1018,13 @@ class JazAIWindow(QMainWindow):
             self.stop_voice_button.setEnabled(False)
             return
 
+        if not voice_client.models_ready():
+            self.talk_button.setEnabled(False)
+            self.talk_button.setText("Voice files missing")
+            self.talk_button.setToolTip("The speech files were not downloaded. Open JazAI Setup from the Start menu and choose Repair.")
+            self.stop_voice_button.setEnabled(False)
+            return
+
         self.talk_button.setEnabled(False)
         self.talk_button.setText("Voice loading...")
 
@@ -1109,6 +1116,9 @@ class JazAIWindow(QMainWindow):
         heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
         self.voice_status = QLabel(
             "Hold the Hold to talk button on the Chat page and speak. Everything stays on this computer."
+            if voice_client.installed() and voice_client.models_ready()
+            else "The speech files were not downloaded, so JazAI cannot speak or listen yet. "
+            "Open JazAI Setup from the Start menu and choose Repair."
             if voice_client.installed()
             else "Voice is not set up yet. Run the voice setup (see docs/voice.md)."
         )

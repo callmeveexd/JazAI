@@ -20,6 +20,7 @@ PORT = 3910
 BASE = "http://127.0.0.1:%d" % PORT
 _TIMEOUT = 5
 DEFAULT_VOICE = "bf_emma"
+MODEL_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
 
 # Same list as voice/jazai_voice_helper.py (a test keeps them equal). Stock Kokoro voices that speak English: (id, name, accent, gender). The first one is the default.
 VOICES = (
@@ -104,6 +105,12 @@ def save_settings(settings: dict) -> None:
 
 def installed() -> bool:
     return voice_python().is_file() and helper_script().is_file()
+
+
+def models_ready() -> bool:
+    """True when the speaking files were downloaded (setup can stop before that)."""
+    folder = local_dir() / "voice" / "models"
+    return all((folder / name).is_file() for name in MODEL_FILES)
 
 
 def _headers() -> dict:
