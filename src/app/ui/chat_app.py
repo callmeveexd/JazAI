@@ -39,6 +39,7 @@ from app.core import commands
 from app.core import updater
 from app.core import persona
 from app.core import companion
+from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
 from app.core import agenda
@@ -1310,6 +1311,8 @@ class JazAIWindow(QMainWindow):
             self.reminder_store.remove(item["id"])
             text = reminders.alert_text(item, now)
             commands.log({"action": "reminder:alert", "text": item["text"], "outcome": "announced"})
+            if self.companion_server is not None:
+                self.companion_server.alert(item["text"])
             self.say("JazAI", "#8fd694", text)
             QApplication.beep()
             self.hud.say(text)
@@ -1593,6 +1596,8 @@ class JazAIWindow(QMainWindow):
         for widget in (heading, info, self.companion_box, self.companion_network_box, self.companion_status,
                        self.companion_code_label, self.companion_code_input, pair, simulator, forget):
             layout.addWidget(widget)
+        self.companion_network_panel = companion_network_panel.CompanionNetworkPanel(self.companion_settings_changed, self)
+        layout.addWidget(self.companion_network_panel)
 
     def add_calendar_controls(self, layout):
         heading = QLabel("Calendar")

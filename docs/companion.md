@@ -38,21 +38,54 @@ Text messages are JSON objects with a `type`; sound is sent as binary messages.
 | `{"type":"listen_end"}` | End of the request; JazAI transcribes and answers. |
 | `{"type":"say","text":"..."}` | A typed request (up to 1000 characters). |
 | `{"type":"stop"}` | Stop speaking. |
-| `{"type":"ping"}` | Answered with `{"type":"pong"}`. |
+| `{"type":"ping"}` | Answered with `{"type":"pong","now":...,"utc_offset":...}`: the PC's time (seconds since 1970, UTC) and how many seconds local time is ahead of UTC, for the device's clock. |
 
 **PC to device**
 
 | Message | Meaning |
 | --- | --- |
 | `{"type":"pairing","state":"waiting"}` | The code was accepted as a request; show it and wait for the user to type it into JazAI. |
-| `{"type":"welcome","name":"Friday","protocol":1,"token":"..."}` | Accepted. `token` is sent only when pairing; store it and send it in `hello` from then on. |
+| `{"type":"welcome","name":"Friday","protocol":1,"token":"..."}` | Accepted. It also carries `now` and `utc_offset` (see `ping`). `token` is sent only when pairing; store it and send it in `hello` from then on. |
 | `{"type":"state","value":"idle"}` | Face state: `idle`, `listening`, `thinking`, `speaking`. |
+| `{"type":"alert","text":"..."}` | A reminder is due: ring a bell and show the text (at most 80 characters). The user puts it away with the button; the device also drops it after about 30 seconds. |
+| `{"type":"happy"}` | The person said thanks: smile for a couple of seconds. |
 | `{"type":"transcript","text":"..."}` | What JazAI heard (empty text means it did not catch anything). |
 | `{"type":"reply","text":"..."}` | The written answer, for captions. |
 | `{"type":"speak_start","rate":24000}` | Speech sound follows. |
 | binary frames | Speech sound: 16-bit signed little-endian mono at `rate`, in pieces of up to 8192 bytes. |
 | `{"type":"speak_end"}` | Speech finished. |
 | `{"type":"error","message":"..."}` | Something went wrong; the message is safe to show. |
+
+## Home screens
+
+The firmware has four home screens, **Face**, **Clock**, **Status** and **Words**, for the round Waveshare 1.75C board and the 2.06 watch. Swipe to change. They are drawn on the device from messages it already gets, plus the PC's time. Details: [the firmware README](../firmware/JazAI_Companion/README.md).
+
+After 45 seconds of nothing the device shows its **idle screen**: **Dream** (the face sleeps under a night sky with the time), **Orbit**, **Clock** or **Off**. Choose it on the device's settings page. The device does this by itself; the PC sends nothing for it.
+
+The settings page also has **Brightness** and a **Battery saver** (Auto, Always or Off). On battery the screen rests sooner, and the Wi-Fi and processor slow down while nothing is happening; talking always runs at full speed.
+
+## Settings page on the device
+
+Touch the small gear at the bottom of the face (or hold BOOT for two seconds, or say **"hey jaz open settings"**; say "hey jaz close settings" or "hey jaz go back" to leave) and the board shows a scrollable page: which network it is using, **Automatic** or a fixed network, the JazAI **port**, **volume**, **Check access point**, and **Edit networks on phone**. Two messages are involved:
+
+| Message | Meaning |
+| --- | --- |
+| `{"type":"ui","action":"settings"}` | PC to device: open the settings page. |
+| `{"type":"ui","action":"close"}` | PC to device: close it. |
+
+The PC recognises the spoken phrase itself with fixed rules (`src/app/core/companion_ui.py`); the AI model never sees it and the device only receives the words `settings` or `close`. The phrase needs the PC link; without it, use the gear or BOOT.
+
+The port can be changed in JazAI (Settings > Companion) and on the board (Settings page, or the setup page). Both must agree. More about networks, direct links and the phone path: [companion-phone.md](companion-phone.md).
+
+## Finding JazAI on the network, and the USB console
+
+**Discovery.** A Home Wi-Fi network on the board can have the PC address `auto`. The board then broadcasts `JAZAI-DISCOVER 1` (UDP port 3922) on the local network and JazAI answers `JAZAI-HERE 1 <port>` to the sender, whose address is the PC. JazAI answers only when the companion link is on and *Allow devices on my network* is ticked, only to local-network addresses, at most 20 answers per 10 seconds, and the answer contains nothing but the port. Finding JazAI is not pairing: the board still shows its 6-digit code and you type it into JazAI.
+
+**USB console.** Over the USB cable (and only there) the board accepts one JSON object per line, for example `{"cmd":"status","id":1}`, and answers `@{"id":1,"ok":true,...}`. It also raises events by itself (`@{"ev":"pair","text":"123456"}`, `state` every five seconds, `error`, `discovered`). Commands: `hello`, `info`, `status`, `i2c`, `nets`, `net_set`, `net_clear`, `mode`, `scan`, `check`, `discover`, `touch`, `pins`, `ui`, `stream`, `reboot`, `forget_pairing`, `layout`, `idle` (`"to":"dream"`, `"orbit"`, `"clock"` or `"off"`, and `"show":true` to show it now), `power` (`"brightness":10` to `100`, `"saver":"auto"`, `"always"` or `"off"`; answers what is being saved now), `sd`, `factory_reset` (needs `"confirm":"ERASE"`). A saved password is never sent back. The JazAI DevTool uses this.
+
+## Faces
+
+The device decides some faces by itself: **sleepy** (on the idle screen) and **offline** (lost the PC). The PC drives the rest: `idle`, `listening`, `thinking`, `speaking`, plus `alert` (reminder bell) and `happy`. The face is drawn from simple shapes and moves smoothly from one expression to the next; text that arrives from the PC is shown as plain text only.
 
 ## Board firmware
 

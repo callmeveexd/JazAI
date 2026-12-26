@@ -1,16 +1,21 @@
-// JazAI companion firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C.
+// JazAI companion firmware for two Waveshare boards: the round ESP32-S3-Touch-AMOLED-1.75C and the
+// ESP32-S3-Touch-AMOLED-2.06 watch. Which one is chosen in pin_config.h (JAZAI_BOARD).
 // The PC does the listening, thinking and speaking; this board is the face, microphone and speaker.
 // Protocol: docs/companion.md in the JazAI repository.
 //
 // Setup is on the board: on first start it opens its own Wi-Fi "JazAI-Setup-xxxx" and a page at
 // 192.168.4.1 where you enter your Wi-Fi and your PC's address. Hold BOOT while powering on to reset.
 // Press BOOT to start talking, press it again to stop (it also stops by itself when you go quiet).
+// Touch the small gear at the bottom (or hold BOOT for two seconds, or say "hey jaz open settings") for the settings page.
+// Swipe left or right for another home screen: Face, Clock, Status or Words.
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <WiFiClientSecure.h>
+#include <sys/time.h>
 #include "ESP_I2S.h"
 #include "esp_check.h"
 #include "esp_random.h"
@@ -24,8 +29,11 @@
 
 // ------------------------------------------------------------------ display
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
-Arduino_CO5300 *panel = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 6, 0, 0, 0);
-Arduino_Canvas *gfx = new Arduino_Canvas(LCD_WIDTH, LCD_HEIGHT, panel, 0, 0);
+Arduino_CO5300 *panel = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET, 0, 0, 0);
+Arduino_Canvas *canvas = new Arduino_Canvas(LCD_WIDTH, LCD_HEIGHT, panel, 0, 0);
+#include "pen.h"
+PenT<Arduino_Canvas> pen(canvas);
+PenT<Arduino_Canvas> *gfx = &pen;      // everything is drawn through the pen (it can move and shrink a face)
 
 const int CX = LCD_WIDTH / 2;
 #define C_BLACK RGB565(0, 0, 0)
@@ -36,6 +44,20 @@ const int CX = LCD_WIDTH / 2;
 #define C_THINK RGB565(255, 190, 60)
 #define C_SPEAK RGB565(230, 110, 200)
 #define C_ERROR RGB565(255, 90, 90)
+#define C_WARM RGB565(255, 200, 90)
+#define C_AMBER RGB565(255, 150, 60)
+#define C_CHEEK RGB565(240, 120, 140)
+#include "faces.h"
+#include "rig.h"
+#include "layouts.h"
+#include "idle.h"
+#include "power.h"
+#include "sdcard.h"
+#include "netplan.h"
+#include "tls_roots.h"
+#include "devproto.h"
+
+void devEv(const char *ev, const char *text);   // devserial.h: tells the DevTool on the USB cable
 
 // ------------------------------------------------------------------ state
 enum Mode { MODE_PORTAL, MODE_RUN };
@@ -46,17 +68,42 @@ Face face = FACE_IDLE;
 Preferences prefs;
 String wifiSsid, wifiPass, pcHost, token;
 
-WiFiClient net;
+WiFiClient plainNet;               // plain connection: home Wi-Fi, PC hotspot, the board's own Wi-Fi
+WiFiClientSecure tlsNet;           // encrypted connection: the phone hotspot path
+Client *netp = &plainNet;
+#define net (*netp)                // the connection in use (every net.xxx below goes through this)
+int volumeSetting = SPEAKER_VOLUME;
+es8311_handle_t codecHandle = nullptr;
 bool wsUp = false;        // websocket handshake finished
 bool paired = false;      // server said welcome
 bool pairingShown = false;
 char pairCode[8] = "";
 char status[48] = "Starting";
 char caption[80] = "";
+char heardText[96] = "", replyText[220] = "";   // for the Words layout
+int layoutNow = LAYOUT_FACE;
+int idleKind = IDLE_SCREEN_DEFAULT;
+uint32_t restedAt = 0, wokeAt = 0;   // when the idle screen began, and when it ended
+FaceSpot idleSpot = {LCD_WIDTH / 2.0f, LCD_HEIGHT / 2.0f, 1.0f};   // where the face was on it
+int brightPercent = BRIGHTNESS_DEFAULT;   // what you chose
+int brightNow = 0;                        // what the panel has now, 0 - 255
+int saverKind = SAVER_DEFAULT;
+bool saving = false;                      // the battery saver is working now
+PowerPlan plan = planFor(false, false, DOING_WORK, false);
+bool panelAsleep = false;
+uint32_t panelSleptAt = 0, panelWakingAt = 0;
+bool radioNapping = false, ampOn = false;
+bool clock24 = false;
+bool clockSet = false;          // the PC has told us the time
+int32_t utcOffset = 0;          // seconds between UTC and the PC's local time
+bool screenOff = false;
 char errorText[64] = "";
 uint32_t errorUntil = 0;
 uint32_t lastTry = 0, lastPing = 0, helloAt = 0, lastActivity = 0;
 bool dimmed = false;
+bool everPaired = false;      // paired at least once since power-up: if the PC then goes away, show the offline face
+uint32_t reminderUntil = 0, reminderAt = 0, happyUntil = 0;
+char alertText[80] = "";
 
 I2SClass i2s;
 bool audioOk = false;
@@ -72,9 +119,45 @@ bool lastButton = true;
 WebServer web(80);
 char apName[24], apPass[12];
 
+// The AMOLED panel itself sleeps while the screen is dark, so that it does not keep refreshing a black picture.
+static void panelSleep() {
+  panel->setBrightness(0);
+  bus->sendCommand(CO5300_C_DISPOFF);
+  bus->sendCommand(CO5300_C_SLPIN);
+  panelAsleep = true;
+  panelWakingAt = 0;
+  panelSleptAt = millis();
+}
+
+static void panelWake() {
+  uint32_t slept = millis() - panelSleptAt;
+  if (slept < 120) delay(120 - slept);                             // the panel needs this long between falling asleep and waking
+  bus->sendCommand(CO5300_C_SLPOUT);
+  panelAsleep = false;
+  panelWakingAt = millis() ? millis() : 1;
+}
+
+// False while the panel is still waking up (about an eighth of a second). Nothing waits for it, so talking starts at once.
+static bool panelReady(uint32_t now) {
+  if (!panelWakingAt) return true;
+  if ((int32_t)(now - panelWakingAt) < 120) return false;
+  panelWakingAt = 0;
+  bus->sendCommand(CO5300_C_DISPON);
+  panel->setBrightness(brightNow);
+  return true;
+}
+
 static void wakeScreen() {
   lastActivity = millis();
-  if (dimmed) { panel->setBrightness(BRIGHTNESS_ACTIVE); dimmed = false; }
+  if (dimmed || screenOff) {
+    if (screenOff) idleSpot = {LCD_WIDTH / 2.0f, LCD_HEIGHT / 2.0f, 0.1f};
+    if (!paired) lastTry = 0;                                      // try to reach the PC at once
+    dimmed = false; screenOff = false;
+    brightNow = brightnessLevel(brightPercent, false);
+    if (panelAsleep) panelWake();                                  // it lights up a moment later, in drawFrame()
+    else if (!panelWakingAt) panel->setBrightness(brightNow);
+    wokeAt = lastActivity ? lastActivity : 1;
+  }
 }
 
 static void setStatus(const char *s) { strlcpy(status, s, sizeof(status)); }
@@ -97,11 +180,12 @@ static void asciiCopy(char *dst, size_t size, const char *src) {
 bool codecInit() {
   es8311_handle_t h = es8311_create(0, ES8311_ADDRRES_0);
   if (!h) return false;
+  codecHandle = h;
   const es8311_clock_config_t clk = { false, false, true, 16000 * 256, 16000 };
   if (es8311_init(h, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16) != ESP_OK) return false;
   if (es8311_sample_frequency_config(h, clk.mclk_frequency, clk.sample_frequency) != ESP_OK) return false;
   es8311_microphone_config(h, false);
-  es8311_voice_volume_set(h, SPEAKER_VOLUME, NULL);
+  es8311_voice_volume_set(h, volumeSetting, NULL);
   return true;
 }
 
@@ -128,7 +212,7 @@ void audioInit() {
   }
   i2s.setTimeout(100);
   pinMode(PA_PIN, OUTPUT);
-  digitalWrite(PA_PIN, HIGH);
+  digitalWrite(PA_PIN, LOW);           // the amplifier is only on while JazAI speaks
   bool a = codecInit();
   bool b = micInit();
   Serial.printf("speaker codec %s, microphone codec %s\n", a ? "ok" : "FAILED", b ? "ok" : "FAILED");
@@ -173,6 +257,22 @@ void playChunk(const uint8_t *data, size_t len, int rate) {
   }
 }
 
+void playSilence(int ms);
+
+// Speaker amplifier: on just before the sound, off a moment after it.
+void ampStart() {
+  if (ampOn || !audioOk) return;
+  digitalWrite(PA_PIN, HIGH);
+  ampOn = true;
+  playSilence(40);                                                 // time to switch on, so the first sound is not cut off
+}
+
+void ampTick(uint32_t now) {
+  static uint32_t busyAt = 0;
+  if (playing) busyAt = now;
+  else if (ampOn && now - busyAt > 300) { digitalWrite(PA_PIN, LOW); ampOn = false; }
+}
+
 void playSilence(int ms) {
   static int16_t z[640];
   memset(z, 0, sizeof(z));
@@ -196,16 +296,40 @@ bool readExact(uint8_t *buf, size_t len, uint32_t timeoutMs) {
   return true;
 }
 
-bool wsConnect() {
-  if (!net.connect(pcHost.c_str(), SERVER_PORT, 4000)) return false;
-  net.setNoDelay(true);
+// defined in netsetup.h
+bool ensureTime();
+void showError(const char *text);
+void noteGood();
+void openSettings();
+void closeSettings();
+extern bool settingsOpen;        // netsetup.h
+
+// Connect to the PC at the address in network p and finish the WebSocket handshake.
+bool wsConnectTo(const NetProfile &p) {
+  plainNet.stop();
+  tlsNet.stop();
+  if (p.tls) {
+    if (!ensureTime()) { showError("Clock not set"); return false; }     // the certificate check needs the date
+    netp = &tlsNet;
+    tlsNet.setCACert(TLS_ROOTS);
+    tlsNet.setTimeout(8);
+    if (!tlsNet.connect(p.host, p.port)) return false;
+  } else {
+    netp = &plainNet;
+    if (!plainNet.connect(p.host, p.port, 4000)) return false;
+    plainNet.setNoDelay(true);
+  }
   uint8_t rnd[16], key[32];
   esp_fill_random(rnd, 16);
   size_t klen = 0;
   mbedtls_base64_encode(key, sizeof(key), &klen, rnd, 16);
   key[klen] = 0;
-  net.printf("GET /ws HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-             "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", pcHost.c_str(), SERVER_PORT, key);
+  if (p.tls && p.port == 443)
+    net.printf("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", p.host, key);
+  else
+    net.printf("GET /ws HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", p.host, p.port, key);
   String head;
   uint32_t t0 = millis();
   while (millis() - t0 < 5000 && !head.endsWith("\r\n\r\n")) {
@@ -252,17 +376,74 @@ void sendHello() {
 void showError(const char *text) {
   asciiCopy(errorText, sizeof(errorText), text);
   errorUntil = millis() + 5000;
+  devEv("error", errorText);
 }
+
+// The PC sends its time with "welcome" and with every "pong", so the clock needs no internet and follows daylight saving.
+static void takeTime(JsonDocument &doc) {
+  int64_t now = doc["now"] | (int64_t)0;
+  int32_t offset = doc["utc_offset"] | (int32_t)0;
+  if (now < 1700000000LL || now > 4102444800LL || offset < -50400 || offset > 50400) return;
+  utcOffset = offset;
+  clockSet = true;
+  int64_t mine = (int64_t)time(nullptr);
+  if (mine - now > 2 || now - mine > 2) { struct timeval tv = {(time_t)now, 0}; settimeofday(&tv, nullptr); }
+}
+
+void setLayout(int i) {
+  if (i < 0 || i >= LAYOUT_COUNT || i == layoutNow) return;
+  layoutNow = i;
+  prefs.putInt("layout", i);
+}
+
+void setBrightnessPercent(int percent) {
+  percent = constrain(percent, 10, 100);
+  if (percent == brightPercent) return;
+  brightPercent = percent;
+  prefs.putInt("bright", percent);
+  if (!screenOff) {
+    brightNow = brightnessLevel(percent, dimmed);
+    if (!panelWakingAt) panel->setBrightness(brightNow);
+  }
+}
+
+void setSaver(int i) {
+  if (i < 0 || i >= SAVER_COUNT || i == saverKind) return;
+  saverKind = i;
+  prefs.putInt("saver", i);
+}
+
+void setIdle(int i) {
+  if (i < 0 || i >= IDLE_COUNT || i == idleKind) return;
+  idleKind = i;
+  prefs.putInt("idle", i);
+}
+
+// Nothing is going on, so the idle screen may come. Also when the PC is away or was never reached, or the battery would run down.
+static bool mayRest(uint32_t now) {
+  return mode == MODE_RUN && (paired || !pairingShown) && !settingsOpen && !listening && !playing && face == FACE_IDLE
+         && !active(reminderUntil, now) && !active(happyUntil, now);
+}
+
+// How long nothing has happened. `now` can be a moment older than lastActivity; that is 0, not a huge number.
+static uint32_t quietFor(uint32_t now) { int32_t d = (int32_t)(now - lastActivity); return d > 0 ? (uint32_t)d : 0; }
+
+void restNow() { lastActivity = millis() - plan.idleAfter - 1; }      // as if nothing had happened for a while
 
 void onText(const uint8_t *payload, size_t len) {
   JsonDocument doc;
   if (deserializeJson(doc, (const char *)payload, len)) return;
   const char *type = doc["type"] | "";
-  wakeScreen();
+  if (!strcmp(type, "pong")) { takeTime(doc); return; }   // the answer to our ping is not activity; waking on it kept the screen from ever dimming
+  if (!dimmed || strcmp(type, "state") || strcmp(doc["value"] | "idle", "idle")) wakeScreen();      // "nothing going on" is no reason to light up
   if (!strcmp(type, "pairing")) {
     pairingShown = true;
+    devEv("pair", pairCode);
   } else if (!strcmp(type, "welcome")) {
-    paired = true; pairingShown = false;
+    paired = true; pairingShown = false; everPaired = true;
+    takeTime(doc);
+    noteGood();
+    devEv("paired", nullptr);
     const char *t = doc["token"] | "";
     if (*t) { token = t; prefs.putString("token", token); }
     setStatus("Ready");
@@ -272,13 +453,27 @@ void onText(const uint8_t *payload, size_t len) {
     else if (!strcmp(v, "thinking")) face = FACE_THINKING;
     else if (!strcmp(v, "speaking")) face = FACE_SPEAKING;
     else if (!listening) face = FACE_IDLE;
+    if (face != FACE_IDLE) { reminderUntil = 0; happyUntil = 0; }   // you started talking: the bell or the smile is done
+  } else if (!strcmp(type, "alert")) {
+    asciiCopy(alertText, sizeof(alertText), doc["text"] | "");
+    reminderAt = millis();
+    reminderUntil = reminderAt + REMINDER_SHOW_MS;
+  } else if (!strcmp(type, "ui")) {
+    const char *action = doc["action"] | "";         // the PC only ever sends the fixed words "settings" or "close"
+    if (!strcmp(action, "settings")) openSettings();
+    else if (!strcmp(action, "close")) closeSettings();
+  } else if (!strcmp(type, "happy")) {
+    if (!listening && !playing) happyUntil = millis() + HAPPY_SHOW_MS;
   } else if (!strcmp(type, "transcript") || !strcmp(type, "reply")) {
     const char *text = doc["text"] | "";
     if (!strcmp(type, "transcript")) asciiCopy(caption, sizeof(caption), *text ? text : "(did not catch that)");
     else asciiCopy(caption, sizeof(caption), text);
+    if (!strcmp(type, "transcript")) { asciiCopy(heardText, sizeof(heardText), *text ? text : "(did not catch that)"); replyText[0] = 0; }
+    else asciiCopy(replyText, sizeof(replyText), text);
   } else if (!strcmp(type, "speak_start")) {
     resetPlayback();
     playing = true;
+    ampStart();
   } else if (!strcmp(type, "speak_end")) {
     playing = false;
     if (audioOk) playSilence(100);
@@ -363,82 +558,108 @@ void micTick() {
   else if (now - listenStart > MAX_LISTEN_MS) stopListening();
 }
 
+// ------------------------------------------------------------------ networks, settings page, phone setup
+#include "netsetup.h"
+void saverTick(uint32_t now);
+#include "devserial.h"
+
 // ------------------------------------------------------------------ drawing
-static void center(const char *s, int y, int size, uint16_t color) {
-  int16_t x1, y1; uint16_t w, h;
-  gfx->setTextSize(size);
-  gfx->getTextBounds(s, 0, 0, &x1, &y1, &w, &h);
-  gfx->setCursor(CX - (int)w / 2, y);
-  gfx->setTextColor(color);
-  gfx->print(s);
+const int FACE_DY = (LCD_HEIGHT - 466) / 2;      // the round board's face, moved to the middle of a taller screen
+
+// Seconds for the animations. They start again every 80 minutes, because small steps get lost in large numbers.
+static float animTime(uint32_t now) { return (now % 4800000UL) / 1000.0f; }
+
+// How far it is from waking (0) to being fully back on the home screen (1)
+static float wakeUp(uint32_t now) {
+  if (!wokeAt) return 1.0f;
+  float u = (now - wokeAt) / 450.0f;
+  if (u >= 4.0f) wokeAt = 0;
+  return u >= 1.0f ? 1.0f : smooth01(u);
 }
 
-static void smile(int cx, int cy, int halfWidth, int depth, int thick, uint16_t color) {
-  for (int x = -halfWidth; x <= halfWidth; x++) {
-    float u = (float)x / halfWidth;
-    int y = cy + (int)(depth * (1.0f - u * u));   // ends high, middle low
-    gfx->fillCircle(cx + x, y, thick, color);
+// The face for what JazAI is doing now, without any words.
+static void liveFace(uint32_t now) {
+  Look look = LOOK_IDLE;
+  float drowsy = 0;
+  if (active(happyUntil, now) && face == FACE_IDLE) look = LOOK_HAPPY;
+  else if (face == FACE_LISTENING) look = LOOK_LISTENING;
+  else if (face == FACE_THINKING) look = LOOK_THINKING;
+  else if (face == FACE_SPEAKING) look = LOOK_SPEAKING;
+  else if (wokeAt && now - wokeAt < 800) look = LOOK_WAKE;
+  else if (mayRest(now) && quietFor(now) > plan.idleAfter - DROWSY_MS) drowsy = clamp01((quietFor(now) - (plan.idleAfter - DROWSY_MS)) / (float)DROWSY_MS);
+  showFaceNow(look, animTime(now), level, drowsy);
+}
+
+static void miniFace(int x, int y, float size) {
+  uint32_t now = millis();
+  FaceSpot s = {(float)x, (float)y, size};
+  float back = wakeUp(now);
+  if (back < 1) s = mixSpot(idleSpot, s, back);                    // flies back from where it slept
+  pen.place(CX, FACE_CY, (int)s.x, (int)s.y, s.k, true);
+  liveFace(now);
+  pen.reset();
+}
+
+static void fillHome(HomeView &v, uint32_t now) {
+  memset(&v, 0, sizeof(v));
+  if (clockSet) {
+    time_t t = time(nullptr) + utcOffset;
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    v.timeKnown = true;
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    v.seconds = tmv.tm_sec + tv.tv_usec / 1000000.0f;
+    v.hour = tmv.tm_hour; v.minute = tmv.tm_min; v.weekday = tmv.tm_wday; v.day = tmv.tm_mday; v.month = tmv.tm_mon + 1;
   }
+  v.clock24 = clock24;
+  v.battery = power.percent; v.charging = power.charging;
+  static uint32_t wifiAt = 0; static int rssi = 0; static char ssid[33] = "";
+  v.wifi = WiFi.status() == WL_CONNECTED;
+  if (v.wifi && (!wifiAt || now - wifiAt > 3000)) { wifiAt = now; rssi = WiFi.RSSI(); strlcpy(ssid, WiFi.SSID().c_str(), sizeof(ssid)); }
+  v.rssi = rssi;
+  asciiCopy(v.ssid, sizeof(v.ssid), ssid);
+  v.paired = paired;
+  v.hasSlot = HAS_SD; v.cardIn = sdInfo.present; v.cardFreeMb = sdInfo.freeMb;
+  v.heard = heardText; v.reply = replyText;
+  v.note = ""; v.noteColor = C_DIM;
+  if (errorUntil > now) { v.note = errorText; v.noteColor = C_ERROR; }
+  else if (face == FACE_LISTENING) { v.note = "Listening"; v.noteColor = C_LISTEN; }
+  else if (face == FACE_THINKING) { v.note = "Thinking"; v.noteColor = C_THINK; }
+  else if (face == FACE_SPEAKING) { v.note = "Speaking"; v.noteColor = C_SPEAK; }
+  v.shift = (int)((now / 60000) % 5) * 2 - 4;
+  v.dim = dimmed;
 }
 
-static void ring(uint16_t color, float extra) {
-  int r = 214 + (int)(extra * 10);
-  for (int k = 0; k < 4; k++) gfx->drawCircle(CX, CX, r - k, color);
+// Clock, Status and Words. Returns false when the big face should be drawn instead.
+bool drawHome(uint32_t now) {
+  if (layoutNow == LAYOUT_FACE || active(reminderUntil, now)) return false;
+  HomeView v;
+  fillHome(v, now);
+  if (layoutNow == LAYOUT_CLOCK) layoutClock(v, miniFace);
+  else if (layoutNow == LAYOUT_STATUS) layoutStatus(v, miniFace);
+  else layoutWords(v, miniFace);
+  dots(layoutNow, DOTS_Y);
+  level *= 0.82f;
+  return true;
 }
 
 void drawFace(uint32_t now) {
-  float t = now / 1000.0f;
-  uint16_t accent = face == FACE_LISTENING ? C_LISTEN : face == FACE_THINKING ? C_THINK : face == FACE_SPEAKING ? C_SPEAK : C_IDLE;
-  ring(accent, face == FACE_IDLE ? 0 : level);
-
-  // eyes
-  int eyeW = 58, eyeH = 70, eyeY = 185, dx = 82, shiftX = 0, shiftY = 0;
-  if (face == FACE_LISTENING) eyeH = 90;
-  if (face == FACE_THINKING) { eyeH = 60; shiftX = (int)(18 * sinf(t * 1.6f)); shiftY = -16; }
-  float cyc = fmodf(t, 4.3f);
-  if (cyc > 4.1f) eyeH = max(6, (int)(eyeH * fabsf(cyc - 4.2f) / 0.1f));   // blink
-  int bob = (int)(3 * sinf(t * 1.2f));
-  for (int side = -1; side <= 1; side += 2) {
-    int ex = CX + side * dx + shiftX - eyeW / 2;
-    int ey = eyeY + shiftY + bob - eyeH / 2;
-    gfx->fillRoundRect(ex, ey, eyeW, eyeH, min(eyeW, eyeH) / 2, C_WHITE);
+  if (active(reminderUntil, now)) {                                // the bell pops up
+    float u = clamp01((now - reminderAt) / 260.0f), size = 0.82f + 0.18f * smooth01(u) + 0.04f * sinf(3.1416f * u);
+    pen.place(CX, FACE_CY, CX, LCD_HEIGHT / 2, size, false);
+    faceReminder(animTime(now), alertText);
+    return;
   }
-
-  // mouth
-  if (face == FACE_SPEAKING) {
-    int mh = 8 + (int)(level * 46);
-    gfx->fillEllipse(CX, 310, 42, mh, accent);
-  } else if (face == FACE_LISTENING) {
-    gfx->fillEllipse(CX, 308, 22 + (int)(level * 14), 10 + (int)(level * 16), accent);
-  } else if (face == FACE_THINKING) {
-    for (int i = 0; i < 3; i++) {
-      float a = t * 3.0f - i * 0.7f;
-      int r = 6 + (int)(4 * (1 + sinf(a)));
-      gfx->fillCircle(CX - 40 + i * 40, 312, r, accent);
-    }
-  } else {
-    smile(CX, 296, 60, 22, 4, accent);
-  }
+  if (wakeUp(now) < 1) { miniFace(CX, LCD_HEIGHT / 2, 1.0f); return; }
+  liveFace(now);
   level *= 0.82f;
+  if (active(happyUntil, now) && face == FACE_IDLE) { center("Glad to help", 372, 2, C_DIM); return; }
 
   // caption or status
-  if (errorUntil > now) {
-    center(errorText, 372, 2, C_ERROR);
-  } else if (!paired) {
-    center(status, 372, 2, C_DIM);
-  } else if (caption[0]) {
-    char a[26], b[26];
-    size_t n = strlen(caption);
-    size_t cut = n <= 24 ? n : 24;
-    if (n > 24) { while (cut > 12 && caption[cut] != ' ') cut--; }
-    strlcpy(a, caption, min(cut + 1, sizeof(a)));
-    const char *rest = caption + cut;
-    while (*rest == ' ') rest++;
-    strlcpy(b, rest, 25);
-    if (strlen(rest) > 24) { b[21] = '.'; b[22] = '.'; b[23] = '.'; b[24] = 0; }
-    center(a, 360, 2, C_DIM);
-    if (b[0]) center(b, 380, 2, C_DIM);
-  }
+  if (errorUntil > now) center(errorText, 372, 2, C_ERROR);
+  else if (!paired) center(status, 372, 2, C_DIM);
+  else if (caption[0]) captionLines(caption, 360, 380, C_DIM);
 }
 
 void drawPairing() {
@@ -459,16 +680,34 @@ void drawPortal() {
   center(apPass, 245, 3, C_IDLE);
   center("2. Open 192.168.4.1", 295, 2, C_DIM);
   center("in your browser", 320, 2, C_DIM);
+  center("or plug in USB + DevTool", 352, 2, C_DIM);
 }
+
+void showFrame(uint32_t now);
 
 void drawFrame() {
   static uint32_t last = 0;
   uint32_t now = millis();
-  if (now - last < 45) return;
+  if (now - last < (dimmed && now - restedAt < 3000 ? 45u : plan.frameGap)) return;     // slow pictures need fewer frames, which saves power
   last = now;
+  if (dimmed && !mayRest(now)) wakeScreen();                    // something happened: a reminder, an answer, a pairing code
+  if (screenOff || !panelReady(now)) return;
+  pen.reset();
   gfx->fillScreen(C_BLACK);
+  if (settingsOpen && !active(reminderUntil, now)) { drawSettingsPage(); canvas->flush(); return; }
+  if (dimmed) {
+    HomeView v;
+    fillHome(v, now);
+    FaceSpot from = homeSpot(paired ? layoutNow : LAYOUT_FACE);
+    idleSpot = drawIdleScreen(idleKind, v, animTime(now), (now - restedAt) / 1000.0f, from);
+    showFrame(now);
+    return;
+  }
+  if (mode == MODE_RUN && paired && !pairingShown && drawHome(now)) { drawGearIfAny(now); showFrame(now); return; }
+  pen.place(0, 0, 0, FACE_DY, 1.0f, false);
   if (mode == MODE_PORTAL) drawPortal();
   else if (pairingShown) drawPairing();
+  else if (!paired && everPaired) faceOffline(animTime(now), status);
   else if (!paired) {
     float t = now / 1000.0f;
     for (int i = 0; i < 3; i++) gfx->fillCircle(CX - 30 + i * 30, 215, 5 + (int)(4 * (1 + sinf(t * 4 - i))), C_IDLE);
@@ -476,62 +715,44 @@ void drawFrame() {
     center(status, 270, 2, C_DIM);
     if (errorUntil > now) center(errorText, 310, 2, C_ERROR);
   } else drawFace(now);
-  gfx->flush();
-  if (!dimmed && mode == MODE_RUN && paired && !listening && !playing && face == FACE_IDLE && now - lastActivity > IDLE_DIM_MS) {
-    panel->setBrightness(BRIGHTNESS_DIM);
-    dimmed = true;
+  pen.reset();
+  drawGearIfAny(now);
+  showFrame(now);
+}
+
+// Puts the finished picture on the glass, starts the idle screen and (on battery, later) switches the screen off.
+static void screenDark() { brightNow = 0; screenOff = true; panelSleep(); }
+
+void showFrame(uint32_t now) {
+  canvas->flush();
+  if (dimmed) {
+    if (plan.darkAfter && quietFor(now) > plan.darkAfter && now - restedAt > 5000) { screenDark(); return; }
+    int low = brightnessLevel(brightPercent, true);
+    if (brightNow > low) { brightNow = now - restedAt > 2500 ? low : max(low, brightNow - 5); panel->setBrightness(brightNow); }      // fades down
+    return;
   }
+  if (!mayRest(now) || quietFor(now) <= plan.idleAfter) return;
+  dimmed = true;
+  restedAt = now;
+  wokeAt = 0;
+  if (idleKind == IDLE_OFF) screenDark();
 }
 
 // ------------------------------------------------------------------ setup portal
-const char PAGE[] PROGMEM =
-  "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
-  "<body style='font-family:sans-serif;max-width:26em;margin:2em auto;padding:0 1em'>"
-  "<h2>JazAI Board setup</h2><form method=post action=/save>"
-  "<p>Wi-Fi name<br><input name=ssid style='width:100%' required>"
-  "<p>Wi-Fi password<br><input name=pass type=password style='width:100%'>"
-  "<p>PC address (the computer running JazAI, for example 192.168.1.20)<br><input name=host style='width:100%' required>"
-  "<p><button>Save and restart</button></form>"
-  "<p style='color:#666'>On the PC: press Win+R, type cmd, then run ipconfig and read the IPv4 address. "
-  "In JazAI, Settings &gt; Companion, tick both boxes.</p>";
-
-void startPortal() {
-  mode = MODE_PORTAL;
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  snprintf(apName, sizeof(apName), "JazAI-Setup-%02X%02X", mac[4], mac[5]);
-  snprintf(apPass, sizeof(apPass), "%08u", (unsigned)(esp_random() % 100000000));
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(apName, apPass);
-  web.on("/", HTTP_GET, []() { web.send_P(200, "text/html", PAGE); });
-  web.on("/save", HTTP_POST, []() {
-    String s = web.arg("ssid"), p = web.arg("pass"), h = web.arg("host");
-    h.trim();
-    if (!s.length() || !h.length()) { web.send(400, "text/plain", "Wi-Fi name and PC address are required."); return; }
-    prefs.putString("ssid", s); prefs.putString("pass", p); prefs.putString("host", h);
-    prefs.remove("token");
-    web.send(200, "text/html", "<body style='font-family:sans-serif'><h3>Saved.</h3><p>The board is restarting. You can close this page.");
-    delay(800);
-    ESP.restart();
-  });
-  web.begin();
-}
+// The setup page (startPortal) is in netsetup.h; it handles up to four networks.
 
 // ------------------------------------------------------------------ main
 void netTick() {
   uint32_t now = millis();
-  if (WiFi.status() != WL_CONNECTED) {
-    if (wsUp) wsDrop();
-    setStatus("Joining Wi-Fi");
-    if (now - lastTry > 15000 || lastTry == 0) { lastTry = now; WiFi.disconnect(); WiFi.begin(wifiSsid.c_str(), wifiPass.c_str()); }
-    return;
-  }
+  if (!linkUp()) { netLinkDown(now); return; }
   if (!wsUp) {
     setStatus("Looking for JazAI");
-    if (now - lastTry < 3000 && lastTry != 0) return;
+    if (now - lastTry < plan.retryGap && lastTry != 0) return;
     lastTry = now;
-    if (wsConnect()) { wsUp = true; paired = false; sendHello(); helloAt = now; lastPing = now; setStatus("Connected"); }
-    else showError("Cannot reach the PC");
+    NetProfile target = nets[curNet];                 // a copy: an address found on the network is used but not saved over the setting
+    if (!resolveTarget(target, now)) { setStatus("Looking for JazAI here"); return; }
+    if (wsConnectTo(target)) { wsUp = true; paired = false; netFailSince = 0; hostFails = 0; sendHello(); helloAt = now; lastPing = now; setStatus("Connected"); }
+    else { hostFails++; showError("Cannot reach the PC"); noteReachFail(now); }
     return;
   }
   wsPoll();
@@ -543,51 +764,114 @@ void netTick() {
 void buttonTick() {
   bool b = digitalRead(BUTTON_PIN);
   uint32_t now = millis();
+  static uint32_t pressedAt = 0;
+  static bool holdDone = false;
+  if (!b && pressedAt && !holdDone && !settingsOpen && mode == MODE_RUN && now - pressedAt > 1800) {
+    holdDone = true;                       // hold BOOT for about two seconds: the settings page (works without touch)
+    if (listening) { listening = false; face = FACE_IDLE; wsText("{\"type\":\"stop\"}"); }
+    openSettings();
+  }
+  if (b) { holdDone = false; pressedAt = 0; }
   if (b != lastButton && now - lastButtonChange > 40) {
     lastButtonChange = now;
     lastButton = b;
     if (!b) {   // pressed
+      pressedAt = now;
+      if (mode == MODE_PORTAL) ESP.restart();   // leave the setup page
       wakeScreen();
-      if (mode == MODE_RUN && paired) {
+      if (active(reminderUntil, now)) reminderUntil = 0;   // the first press only puts the bell away
+      else if (mode == MODE_RUN && paired) {
         if (listening) stopListening(); else startListening();
       }
     }
   }
 }
 
+// The watch's PWR button: a short press shows the next home screen (holding it for six seconds switches the watch off).
+void pwrButtonTick(uint32_t now) {
+#ifdef PWR_BUTTON_PIN
+  static uint32_t downAt = 0;
+  bool down = digitalRead(PWR_BUTTON_PIN) == HIGH;
+  if (down && !downAt) downAt = now ? now : 1;
+  if (!down && downAt) {
+    uint32_t held = now - downAt;
+    downAt = 0;
+    if (held < 40 || held > 1000 || mode != MODE_RUN) return;
+    bool asleep = dimmed || screenOff;
+    wakeScreen();
+    if (settingsOpen) closeSettings();
+    else if (!asleep && paired) setLayout(layoutStep(layoutNow, 1));
+  }
+#else
+  (void)now;
+#endif
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   Wire.begin(IIC_SDA, IIC_SCL);
-  if (!gfx->begin()) Serial.println("display failed to start");
-  panel->setBrightness(BRIGHTNESS_ACTIVE);
+  if (!canvas->begin()) Serial.println("display failed to start");
+  prefs.begin("jazai", false);
+  brightPercent = constrain(prefs.getInt("bright", BRIGHTNESS_DEFAULT), 10, 100);
+  saverKind = constrain(prefs.getInt("saver", SAVER_DEFAULT), 0, SAVER_COUNT - 1);
+  brightNow = brightnessLevel(brightPercent, false);
+  panel->setBrightness(brightNow);
   gfx->fillScreen(C_BLACK);
   center("JazAI", 200, 4, C_WHITE);
-  gfx->flush();
+  canvas->flush();
 
-  prefs.begin("jazai", false);
   bool reset = (digitalRead(BUTTON_PIN) == LOW);
   if (reset) {
-    center("Hold BOOT to reset...", 280, 2, C_DIM); gfx->flush();
+    center("Hold BOOT to reset...", 280, 2, C_DIM); canvas->flush();
     uint32_t t0 = millis();
     while (digitalRead(BUTTON_PIN) == LOW && millis() - t0 < 3000) delay(20);
     reset = (digitalRead(BUTTON_PIN) == LOW);
-    if (reset) { prefs.clear(); }
+    if (reset) { prefs.clear(); brightPercent = BRIGHTNESS_DEFAULT; saverKind = SAVER_DEFAULT; }
   }
-  wifiSsid = prefs.getString("ssid", ""); wifiPass = prefs.getString("pass", "");
-  pcHost = prefs.getString("host", ""); token = prefs.getString("token", "");
+  token = prefs.getString("token", "");
   lastActivity = millis();
-  if (!wifiSsid.length() || !pcHost.length()) { startPortal(); return; }
+  layoutNow = constrain(prefs.getInt("layout", LAYOUT_DEFAULT), 0, LAYOUT_COUNT - 1);
+  clock24 = prefs.getBool("clock24", false);
+  idleKind = constrain(prefs.getInt("idle", IDLE_SCREEN_DEFAULT), 0, IDLE_COUNT - 1);
+#ifdef PWR_BUTTON_PIN
+  pinMode(PWR_BUTTON_PIN, INPUT);
+#endif
+  touchInit();
+  powerTick(millis());
+  sdMount();
+  bool haveNets = loadNets();
+  { char b[48]; snprintf(b, sizeof(b), "%s; last reset: %s", haveNets ? "networks saved" : "no network saved", devResetName((int)esp_reset_reason())); devEv("boot", b); }
+  if (!haveNets) { startPortal(); return; }
   audioInit();
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   setStatus("Joining Wi-Fi");
 }
 
+// Works out what may be saved right now and does it. Cheap: it only acts when something changes.
+void saverTick(uint32_t now) {
+  saving = savingNow(saverKind, power);
+  bool busy = listening || playing || face != FACE_IDLE || settingsOpen || gesture.down || pairingShown || active(reminderUntil, now) || active(happyUntil, now);
+  Doing doing = busy ? DOING_WORK : screenOff ? DOING_DARK : dimmed ? DOING_IDLE_SCREEN : DOING_NOTHING;
+  plan = planFor(saving, onBattery(power), doing, idleKind == IDLE_CLOCK);
+  static int mhz = 0;
+  if (plan.cpuMhz != mhz) { mhz = plan.cpuMhz; setCpuFrequencyMhz(mhz); }
+  bool nap = plan.radioNaps && nets[curNet].kind != NET_BOARD;     // the board's own Wi-Fi must stay awake
+  if (nap != radioNapping) { radioNapping = nap; WiFi.setSleep(nap); }
+  ampTick(now);
+}
+
 void loop() {
   buttonTick();
+  powerTick(millis());
+  pwrButtonTick(millis());
+  devSerialTick(millis());         // USB commands from the DevTool (also while the setup page is showing)
   if (mode == MODE_PORTAL) { web.handleClient(); drawFrame(); delay(2); return; }
+  settingsTick(millis());
+  saverTick(millis());
   netTick();
   if (listening && wsUp) micTick();
   drawFrame();
+  if (plan.nap) delay(plan.nap);
 }

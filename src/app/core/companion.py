@@ -27,7 +27,14 @@ import threading
 import time
 from pathlib import Path
 
+from app.core import companion_net, companion_ui, companion_discovery
+
 PORT = 3920
+REMOTE_PORT = 3921                  # a second listener, only with "internet path" on: the Tailscale Funnel points here
+REMOTE_MAX_FAILS = 5                # this many wrong or missing tokens from the internet in REMOTE_FAIL_WINDOW seconds ...
+REMOTE_FAIL_WINDOW = 600.0
+REMOTE_LOCK = 900.0                 # ... shut the internet path for this many seconds
+PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-Ip", "Via", "Tailscale-Funnel-Request")
 HELLO_TIMEOUT = 10.0
 CODE_LIFETIME = 300.0
 PAIR_WAIT = 300.0
@@ -36,6 +43,8 @@ MAX_TEXT_MESSAGE = 8 * 1024
 MAX_AUDIO_BYTES = 16000 * 2 * 30          # 30 seconds of 16 kHz 16-bit mono
 MAX_SAY_CHARS = 1000
 SPEECH_PIECE = 280
+ALERT_CHARS = 80
+THANKS = re.compile(r"\b(thanks|thank you|thank u|thx|cheers|nice work|well done|good job|great job)\b", re.I)
 
 
 # ---------------------------------------------------------------- settings
@@ -49,11 +58,16 @@ def settings_file() -> Path:
 
 
 def load_settings() -> dict:
-    out = {"enabled": False, "network": False, "devices": {}}
+    out = {"enabled": False, "network": False, "devices": {}, "port": PORT, "remote": False, "remote_port": REMOTE_PORT}
     try:
         data = json.loads(settings_file().read_text(encoding="utf-8-sig"))
         out["enabled"] = bool(data.get("enabled", False))
         out["network"] = bool(data.get("network", False))
+        out["port"] = companion_net.valid_port(data.get("port", PORT)) or PORT
+        out["remote_port"] = companion_net.valid_port(data.get("remote_port", REMOTE_PORT)) or REMOTE_PORT
+        if out["remote_port"] == out["port"]:
+            out["remote_port"] = REMOTE_PORT if out["port"] != REMOTE_PORT else PORT
+        out["remote"] = bool(data.get("remote", False))
         devices = data.get("devices", {})
         if isinstance(devices, dict):
             out["devices"] = {str(k)[:40]: {"name": str(v.get("name", ""))[:40], "hash": str(v.get("hash", ""))}
@@ -69,8 +83,17 @@ def save_settings(settings: dict) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps({"enabled": bool(settings.get("enabled")),
                                      "network": bool(settings.get("network")),
+                                     "port": companion_net.valid_port(settings.get("port", PORT)) or PORT,
+                                     "remote": bool(settings.get("remote")),
+                                     "remote_port": companion_net.valid_port(settings.get("remote_port", REMOTE_PORT)) or REMOTE_PORT,
                                      "devices": settings.get("devices", {})}, indent=4), encoding="utf-8")
     temporary.replace(path)
+
+
+def clock_fields(now: float | None = None) -> dict:
+    """The PC's time for the device's clock: seconds since 1970 (UTC) and how far local time is from UTC, in seconds."""
+    now = time.time() if now is None else now
+    return {"now": int(now), "utc_offset": int(time.localtime(now).tm_gmtoff or 0)}
 
 
 def hash_token(token: str) -> str:
@@ -140,14 +163,39 @@ class Backend:
         return None
 
 
+class RemoteGuard:
+    """The internet-facing listener shuts itself for a while after too many wrong or missing tokens."""
+
+    def __init__(self, clock=time.time):
+        self._clock = clock
+        self._fails = []
+        self._locked_until = 0.0
+
+    def fail(self):
+        now = self._clock()
+        self._fails = [t for t in self._fails if now - t < REMOTE_FAIL_WINDOW] + [now]
+        if len(self._fails) >= REMOTE_MAX_FAILS:
+            self._locked_until = now + REMOTE_LOCK
+            self._fails = []
+
+    def locked(self) -> bool:
+        return self._clock() < self._locked_until
+
+
 class CompanionServer:
-    def __init__(self, backend, settings=None, desk=None, save=save_settings, port=PORT):
+    def __init__(self, backend, settings=None, desk=None, save=save_settings, port=None, remote_port=None, clock=time.time):
         self.backend = backend
         self.settings = settings if settings is not None else load_settings()
         self.desk = desk or PairingDesk()
         self._pending = {}
         self._save = save
-        self.port = port
+        self.settings.setdefault("port", PORT)
+        self.port = port if port is not None else (companion_net.valid_port(self.settings.get("port")) or PORT)
+        self.remote_port = remote_port if remote_port is not None else (
+            companion_net.valid_port(self.settings.get("remote_port")) or REMOTE_PORT)
+        self.remote_bound = None
+        self._remote_runner = None
+        self._guard = RemoteGuard(clock=clock)
         self._loop = None
         self._thread = None
         self._runner = None
@@ -155,6 +203,11 @@ class CompanionServer:
         self.error = None
         self.bound = None
         self.connections = 0
+        self.discovery_port = companion_discovery.DISCOVERY_PORT   # UDP: boards on this network ask where JazAI is
+        self.discovery_bound = None
+        self.discovery_error = None
+        self._discovery = None
+        self._live = {}                    # connected, paired devices: connection -> its send function
 
     # -- lifecycle
     def start(self, wait=5.0):
@@ -175,6 +228,7 @@ class CompanionServer:
             thread.join(5)
         self._thread = self._loop = None
         self.bound = None
+        self.remote_bound = None
 
     def _run(self):
         loop = asyncio.new_event_loop()
@@ -195,6 +249,10 @@ class CompanionServer:
 
     async def _serve(self):
         from aiohttp import web
+
+        async def remote_handler(request):
+            return await self._handle(request, True)
+
         app = web.Application()
         app.router.add_get("/ws", self._handle)
         app.router.add_get("/", self._info)
@@ -205,14 +263,36 @@ class CompanionServer:
             site = web.TCPSite(self._runner, host, self.port)
             await site.start()
             self.bound = (host, self.port)
+            if self.settings.get("network"):
+                try:      # a board with a typed address does not need this, so a busy port must not stop the link
+                    self._discovery, _ = await companion_discovery.start(lambda: self.port, self.discovery_port)
+                    self.discovery_bound = self._discovery.get_extra_info("sockname")[1]
+                except Exception as error:
+                    self.discovery_error = str(error)
+            if self.settings.get("remote"):
+                # The internet path: a second listener on this computer only. A Tailscale Funnel (which you start
+                # yourself) forwards to it, so everything that arrives here came from the internet and is held to
+                # the stricter rules in _handle: a token from an already paired device, never a new pairing.
+                remote_app = web.Application()
+                remote_app.router.add_get("/ws", remote_handler)
+                remote_app.router.add_get("/", self._info)
+                self._remote_runner = web.AppRunner(remote_app, access_log=None)
+                await self._remote_runner.setup()
+                await web.TCPSite(self._remote_runner, "127.0.0.1", self.remote_port).start()
+                self.remote_bound = ("127.0.0.1", self.remote_port)
         except Exception as error:
             self.error = str(error)
             self._loop.stop()
         self._ready.set()
 
     async def _shutdown(self):
-        if self._runner:
-            await self._runner.cleanup()
+        if self._discovery is not None:
+            self._discovery.close()
+            self._discovery = None
+            self.discovery_bound = None
+        for runner in (self._remote_runner, self._runner):
+            if runner:
+                await runner.cleanup()
         self._loop.stop()
 
     async def _info(self, request):
@@ -269,10 +349,14 @@ class CompanionServer:
         return "wait", entry
 
     # -- one connection
-    async def _handle(self, request):
+    async def _handle(self, request, remote=False):
         from aiohttp import web, WSMsgType
         if request.headers.get("Origin") is not None:
             return web.Response(status=403, text="web pages are not allowed")
+        if not remote and any(name in request.headers for name in PROXY_HEADERS):
+            return web.Response(status=403, text="this address is not for tunnels; use the remote port")
+        if remote and (not self.settings.get("remote") or self._guard.locked()):
+            return web.Response(status=403, text="remote connections are off")
         ws = web.WebSocketResponse(max_msg_size=MAX_AUDIO_BYTES + 1024, heartbeat=20)
         await ws.prepare(request)
         loop = asyncio.get_running_loop()
@@ -305,7 +389,8 @@ class CompanionServer:
             state["paired"] = True
             state["counted"] = True
             self.connections += 1
-            fields = {"name": self.backend.assistant_name(), "protocol": 1}
+            self._live[ws] = send
+            fields = {"name": self.backend.assistant_name(), "protocol": 1, **clock_fields()}
             if token:
                 fields["token"] = token
             await send("welcome", **fields)
@@ -317,9 +402,15 @@ class CompanionServer:
 
         if hello.get("token"):
             if not self._token_ok(hello.get("token")):
+                if remote:
+                    self._guard.fail()
                 await refuse()
                 return ws
             await welcome()
+        elif remote:
+            self._guard.fail()                  # nobody pairs over the internet: pairing is done on your own network
+            await refuse()
+            return ws
         else:
             started = self._start_pairing(hello, request.remote or "")
             if started is None:
@@ -376,6 +467,12 @@ class CompanionServer:
                 await send("state", value="idle")
                 return
             await send("transcript", text=text)
+            command = companion_ui.parse(text, [self.backend.assistant_name()])
+            if command:                          # "hey jaz open settings": the device's own screen, no AI involved
+                await send("ui", action=command["action"])
+                await speak(command["reply"])
+                await send("state", value="idle")
+                return
             await send("state", value="thinking")
             try:
                 answer = await loop.run_in_executor(None, self.backend.ask, text)
@@ -383,6 +480,8 @@ class CompanionServer:
                 answer = "Sorry, something went wrong: %s" % error
             await speak(answer)
             await send("state", value="idle")
+            if THANKS.search(text):
+                await send("happy")             # a plain rule on what the person said, never on the model's answer
 
         async def hear(pcm):
             await send("state", value="thinking")
@@ -448,7 +547,7 @@ class CompanionServer:
                         state["cancel"] = True
                         await send("state", value="idle")
                     elif kind == "ping":
-                        await send("pong")
+                        await send("pong", **clock_fields())
                 elif message.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                     break
         finally:
@@ -457,9 +556,31 @@ class CompanionServer:
                 if task and not task.done():
                     task.cancel()
             self._pending.pop(state.get("pending_key"), None)
+            self._live.pop(ws, None)
             if state.get("counted"):
                 self.connections = max(0, self.connections - 1)
         return ws
+
+    # -- messages the app pushes to every connected device
+    def broadcast(self, kind, **fields):
+        """Send one message to every paired device. Safe to call from any thread; returns at once."""
+        loop = self._loop
+        if loop is None or not loop.is_running() or not self._live:
+            return False
+        asyncio.run_coroutine_threadsafe(self._broadcast(kind, fields), loop)
+        return True
+
+    async def _broadcast(self, kind, fields):
+        for send in list(self._live.values()):
+            try:
+                await send(kind, **fields)
+            except Exception:
+                pass
+
+    def alert(self, text):
+        """A reminder is due: the devices ring a bell and show the text."""
+        text = " ".join(str(text or "").split())[:ALERT_CHARS]
+        return self.broadcast("alert", text=text)
 
     def _safe_synth(self, text):
         try:
