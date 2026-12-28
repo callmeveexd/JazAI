@@ -225,6 +225,26 @@ def refresh_setup_tools(root: Path | None = None) -> None:
         apply_update.refresh_setup_tools(install_root(root))
 
 
+def take_failed_update(root: Path | None = None) -> str:
+    """What to tell the user when the last update or going back did not work; "" otherwise. Told once."""
+    if not installed_layout(root):
+        return ""
+    note = local_dir() / "logs" / "update-failed.txt"
+    try:
+        mode, result = note.read_text(encoding="utf-8", errors="replace").split("\n")[:2]
+        note.unlink()
+    except (OSError, ValueError):
+        return ""
+    text = "%s did not work, so this is JazAI %s." % (
+        "Going back to the previous version" if mode == "rollback" else "The update", current_version(root))
+    if "could not move the current version" in result:
+        text += (" Another program is using JazAI's program folder. Quit Ollama (its icon near the clock, or ollama.exe "
+                 "in Task Manager) and close any window that shows that folder, or restart the computer, then try again.")
+    elif "packages did not install" in result:
+        text += " Its Python packages could not be installed. Check the internet connection and try again."
+    return text + "\nDetails: " + result
+
+
 def previous_available(root: Path | None = None) -> bool:
     root = root or app_root()
     return installed_layout(root) and (install_root(root) / "app.previous" / "src" / "app" / "ui" / "chat_app.py").is_file()

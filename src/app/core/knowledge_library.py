@@ -86,6 +86,11 @@ class KnowledgeLibrary:
             cur = db.execute("INSERT INTO sources(kind,title,uri,license,attribution) VALUES(?,?,?,?,?)",
                              (kind,title,uri,license,attribution))
             return cur.lastrowid
+    def _source_for(self, kind, title, uri, license, attribution):
+        # The same archive imported again (to get more articles, say) updates its documents instead of doubling them.
+        with self._session() as db:
+            row = db.execute("SELECT id FROM sources WHERE kind=? AND uri=? ORDER BY id DESC", (kind,uri)).fetchone()
+        return row["id"] if row else self.add_source(kind,title,uri,license,attribution)
     def add_document(self, source_id, external_id, title, content):
         content = clean(content)[:250000]
         if not content: return False
@@ -134,14 +139,16 @@ class KnowledgeLibrary:
         proc=subprocess.Popen([sys.executable,str(helper),"--archive",str(archive),"--limit",str(limit)],
           stdout=subprocess.PIPE,stderr=errors,text=True,encoding="utf-8",errors="replace",
           creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-        sid=self.add_source("kiwix-zim",archive.stem,str(archive),
-          "See archive metadata; source-specific license applies",
-          "Retain the archive's original attribution and license notices.")
+        sid=None    # made with the first article, so a failed import leaves nothing behind
         count=0
         try:
             for line in proc.stdout:
                 if line.strip():
                     item=__import__("json").loads(line)
+                    if sid is None:
+                        sid=self._source_for("kiwix-zim",archive.stem,str(archive),
+                          "See archive metadata; source-specific license applies",
+                          "Retain the archive's original attribution and license notices.")
                     if self.add_document(sid,item.get("path",""),item.get("title",""),item.get("text","")):
                         count+=1
             code=proc.wait()

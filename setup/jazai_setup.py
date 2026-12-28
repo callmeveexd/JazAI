@@ -900,6 +900,8 @@ def install(ctx):
 
 def repair(ctx):
     ctx.log("Repair: rebuilding the Python environment and re-checking everything. Your data is not touched.")
+    if not ctx.dry_run:
+        require_closed(ctx)             # its environment must not be rebuilt under it
     running_from_env = Path(sys.prefix).resolve() == ctx.paths.venv.resolve()
     if running_from_env:
         ctx.log("Setup is running from JazAI's own environment, so it will reinstall missing packages instead of rebuilding it.")
@@ -915,6 +917,8 @@ def repair(ctx):
 
 def update(ctx):
     ctx.log("Update: downloading the newest JazAI files. Your data and settings are kept.")
+    if not ctx.dry_run:
+        require_closed(ctx)
     ctx.refresh_app = True
     try:
         install(ctx)

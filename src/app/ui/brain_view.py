@@ -689,9 +689,8 @@ class BrainPage(QWidget):
 
     def send(self):
         text = self.chat_line.text().strip()
-        if text:
+        if text and self.submit(text) is not False:    # False: JazAI is busy, so the text stays here
             self.chat_line.clear()
-            self.submit(text)
 
     # ---- loading
     def reload(self, *_):

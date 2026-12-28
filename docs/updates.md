@@ -8,8 +8,9 @@ The installed copy of JazAI can update itself from this project's GitHub release
 - **Settings > Updates** shows the version, has **Check for updates**, **Update now**, and **Go back to the previous version**.
 - Updating downloads the release, checks it against the SHA-256 checksum published with it, closes JazAI, swaps the program folder and reopens JazAI. This takes from a few seconds to a few minutes, and no window is open meanwhile. Your memory, settings, models and voice are not touched. If installing the new packages fails, the old version comes back automatically.
 - The previous version is kept as `app.previous`, so you can roll back.
+- If an update or going back does not work, the reopened JazAI says so in the chat.
 - If JazAI reopens on the old version, Windows would not let go of the program folder. The usual cause is an Ollama that JazAI 0.1.11 or older started: end `ollama.exe` in Task Manager (or restart the computer) and update again, or run the newest `JazAI-Setup-X.Y.Z.exe` with JazAI closed. It upgrades the installed copy and keeps your data.
-- **JazAI Setup** in the Start menu can update too. Close JazAI first.
+- **JazAI Setup** in the Start menu can update too. Close JazAI first (Repair and Update refuse while it is open).
 - Progress and errors are written to `%LOCALAPPDATA%\JazAI\logs\update.log`.
 - A git or development folder never updates itself; only the installed copy does.
 

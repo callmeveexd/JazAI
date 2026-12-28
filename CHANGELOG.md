@@ -6,6 +6,21 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-28
+
+Fixes found by checking 0.1.12 again. Tested on Linux with Windows behaviour simulated. The companion firmware is the same as in 0.1.12, so boards do not need flashing again.
+
+**Updating from 0.1.11 or older:** if the update does not go through, restart your computer and run `JazAI-Setup-0.1.13.exe` before opening JazAI.
+
+- **A memory service that hangs no longer holds your next message.** It is sent at once, also from a companion device, and closing still waits for the earlier save.
+- **A message that could not be saved to memory is now said** in the chat instead of being lost silently.
+- **Typed text stays** on the Brain page and in the orb's quick chat while JazAI is still answering.
+- **Hold to talk** released before the microphone had opened no longer leaves it listening.
+- **Importing the same Kiwix archive again** updates it instead of adding every article twice. Copies added earlier stay. A failed import leaves nothing behind.
+- **Updates.** An update or going back that does not work is now explained in the reopened JazAI. This applies to updates made from 0.1.13 onward.
+- **JazAI Setup's Repair and Update** no longer change anything while JazAI is open.
+- A damaged conversation-saving setting no longer stops JazAI from starting, and one enormous word in a command no longer freezes the window.
+
 ## [0.1.12] - 2026-12-28
 
 A stability release: 0.1.10 and 0.1.11 were searched for anything that could crash, freeze or lose data. Almost every fix below is for a problem that was in both. The fixes were tested on Linux with Windows behaviour simulated; the companion firmware was tested in an emulator, not on a real board.

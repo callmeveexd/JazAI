@@ -225,7 +225,7 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn("thinking", self.text())
         self.assertNotIn("\n\n", self.text())
 
-    def test_a_message_typed_while_the_last_one_is_saved_goes_out_after_it(self):
+    def test_a_message_typed_while_the_last_one_is_saved_goes_out_once(self):
         asked = []
 
         def respond(text, show):
@@ -240,11 +240,10 @@ class WindowTests(unittest.TestCase):
         self.window.chat_input.setText("second")
         self.window.send_message()
         self.window.send_message()                  # an impatient second Enter
-        self.assertEqual((asked, self.window.chat_input.text()), (["first"], "second"))
-        self.release.set()
         self.until(lambda: "answer to second" in self.text())
         QTest.qWait(100)
         self.assertEqual((asked, self.window.chat_input.text()), (["first", "second"], ""))
+        self.release.set()
 
     def test_a_reminder_that_comes_due_while_closing_is_kept(self):
         self.window.reminder_store.add("pay rent", datetime.now() - timedelta(minutes=1))

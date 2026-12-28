@@ -161,7 +161,8 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
     raw = text.strip()
     t = re.sub(r"[^\w\s.']+", " ", raw.lower())
     t = re.sub(r"\s+", " ", t).strip()
-    if not t or len(t.split()) > 12:
+    # Length too: a search through one endless word takes half a minute and more, with the window frozen.
+    if not t or len(t) > 2000 or len(t.split()) > 12:
         return None
     names = "|".join(sorted({re.escape("jazai"), re.escape(name.lower())}, key=len, reverse=True))
     t = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:%s)\s+" % names, "", t)

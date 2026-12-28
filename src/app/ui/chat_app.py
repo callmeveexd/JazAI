@@ -153,7 +153,7 @@ def load_observation_setting():
         with open(OBSERVATION_FILE, "r", encoding="utf-8") as file:
             settings = json.load(file)
             return bool(settings.get("enabled", False))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
@@ -366,12 +366,13 @@ class JazAIWindow(QMainWindow):
     task_result = Signal(object, object)        # (what to call, its argument): from a task's thread to the window's
     task_over = Signal(object)
     closed = Signal()
+    memory_not_saved = Signal()                 # from the thread that was saving
 
     def __init__(self, start_services=None):
         super().__init__()
         CLOSING.clear()
         self.closing = False
-        self.send_waiting = False
+        self.saving = []                # earlier messages that are answered and still being saved to memory
         self.start_services = start_services
         self.services_ready = threading.Event()
         self.task_result.connect(self.task_callback)
@@ -391,6 +392,8 @@ class JazAIWindow(QMainWindow):
 
         self.observation_enabled = load_observation_setting()
         self.engine.observation_enabled = self.observation_enabled
+        self.memory_not_saved.connect(self.show_not_saved)
+        self.engine.not_saved = self.memory_not_saved.emit
 
         self.setWindowTitle("JazAI")
         self.resize(1200, 780)
@@ -476,6 +479,9 @@ class JazAIWindow(QMainWindow):
             self.start_services_in_background()
         self.start_companion_if_enabled()
         self.check_for_update()
+        failed = updater.take_failed_update()
+        if failed:
+            self.say("JazAI", "#8fd694", failed)
 
     def start_services_in_background(self):
         """The window opens at once; Ollama and the memory service follow. A message sent before they are up waits for them."""
@@ -600,8 +606,12 @@ class JazAIWindow(QMainWindow):
         self.late_refresh_timer.timeout.connect(self.refresh_brain_late)
 
     def brain_submit(self, text):
+        """False: not sent, so the Brain page keeps what was typed."""
+        if self.answering():
+            return False
         self.chat_input.setText(text)
         self.send_message()
+        return True
 
     def brain_retain(self, bank_id, content, context, tags):
         # Only ever writes into the brain JazAI is using (copying memories from another brain).
@@ -971,11 +981,7 @@ class JazAIWindow(QMainWindow):
         if not message:
             return
 
-        if self.worker is not None and self.worker.isRunning():
-            if self.send_button.isEnabled() and not self.send_waiting:
-                # The answer is on the screen and only the last message is still being saved: send this one right after.
-                self.send_waiting = True
-                self.worker.finished.connect(self.send_waiting_message)
+        if self.answering():
             return
 
         self.chat_input.clear()
@@ -1007,15 +1013,20 @@ class JazAIWindow(QMainWindow):
         self.send_button.setEnabled(False)
 
         self.set_hud("thinking")
-        self.worker = ChatWorker(self.engine, message, self.services_ready)
+        self.new_chat_worker(message)
         self.worker.completed.connect(self.show_answer)
         self.worker.failed.connect(self.show_error)
         self.worker.start()
 
-    def send_waiting_message(self):
-        self.send_waiting = False
-        if not self.closing:
-            self.send_message()
+    def answering(self):
+        """An answer is still to come. A message that is answered and only being saved does not count: a memory
+        service that hangs can hold the saving up for minutes, and the next message must not wait for it."""
+        return self.worker is not None and self.worker.isRunning() and not self.send_button.isEnabled()
+
+    def new_chat_worker(self, message):
+        # A worker that is still saving is kept until it ends: Qt aborts the program if a running thread is destroyed.
+        self.saving = [w for w in self.saving + [self.worker] if w is not None and w.isRunning()]
+        self.worker = ChatWorker(self.engine, message, self.services_ready)
 
     def remove_thinking_message(self):
         # Not simply the last line: a reminder, a timer or a finished command can have written below it meanwhile.
@@ -1072,6 +1083,12 @@ class JazAIWindow(QMainWindow):
         self.set_hud("ready")
         self.hud.say("Sorry, that failed: " + str(error)[:200])
 
+    def show_not_saved(self):
+        self.chat_display.append(
+            "<i style='color:#d9a441'>That message was not saved to memory: the memory service did not take it. "
+            "If this keeps happening, close JazAI and open it again.</i>"
+        )
+
     # ---- the orb as its own window
     def toggle_sprite(self):
         if self.sprite_window is not None and self.sprite_window.isVisible():
@@ -1094,7 +1111,8 @@ class JazAIWindow(QMainWindow):
 
     def quick_submit(self, text):
         """A message typed or spoken in the orb's quick chat; works while the main window is minimized."""
-        if self.worker is not None and self.worker.isRunning():
+        if self.answering():
+            self.sprite_window.quick.input.setText(text)       # nothing typed is thrown away
             self.sprite_window.quick.set_reply("Still working on your last message...")
             return
         self.chat_input.setText(text)
@@ -1219,8 +1237,8 @@ class JazAIWindow(QMainWindow):
         begin = self.voice_begin_worker
 
         def stop(_progress):
-            if begin is not None:
-                begin.wait(10000)
+            if begin is not None:       # stopping before the microphone is open would leave it open
+                begin.wait(80000)       # longer than opening it can take, with a restart of the helper
             return voice_client.stop_listening()
 
         self.run_voice_task(stop, self.heard, self.voice_failed)
@@ -1728,7 +1746,7 @@ class JazAIWindow(QMainWindow):
             self.companion_answer(future, "Sorry, something went wrong.")
 
     def companion_ask_now(self, text, future):
-        if self.worker is not None and self.worker.isRunning():
+        if self.answering():
             self.companion_answer(future, "I am busy with another request. Please ask again in a moment.")
             return
         handled, later = self.command_for(future, text)
@@ -1741,7 +1759,7 @@ class JazAIWindow(QMainWindow):
         self.chat_display.append("<i>JazAI is thinking...</i>")
         self.send_button.setEnabled(False)
         self.set_hud("thinking")
-        self.worker = ChatWorker(self.engine, text, self.services_ready)
+        self.new_chat_worker(text)
 
         def done(answer):
             self.companion_answer(future, answer)      # first, so that nothing below can keep the device waiting
@@ -2024,7 +2042,7 @@ class JazAIWindow(QMainWindow):
         self.run_voice_task(lambda _progress: [online(url) for _name, url in checks], done, lambda _error: done([False] * 3))
 
     def running_workers(self):
-        workers = [self.worker, getattr(self, "model_worker", None)] + list(self.voice_workers)
+        workers = [self.worker, getattr(self, "model_worker", None)] + self.saving + list(self.voice_workers)
         return [w for w in workers if w is not None and w.isRunning()]
 
     def closeEvent(self, event):
@@ -2042,8 +2060,11 @@ class JazAIWindow(QMainWindow):
             self.companion_answer(future, "JazAI is closing.")
 
         # With conversation saving on, a message may be on its way into memory: give it time. An unfinished answer has nobody to read it.
-        if self.engine.observation_enabled and self.worker is not None and self.worker.isRunning():
-            self.worker.wait(SAVE_WAIT_MS)
+        if self.engine.observation_enabled:
+            saved_by = time.monotonic() + SAVE_WAIT_MS / 1000
+            for worker in self.saving + [self.worker]:
+                if worker is not None and worker.isRunning():
+                    worker.wait(max(0, int(1000 * (saved_by - time.monotonic()))))
         deadline = time.monotonic() + CLOSE_WAIT_MS / 1000
         for worker in self.running_workers():
             worker.wait(max(0, int(1000 * (deadline - time.monotonic()))))

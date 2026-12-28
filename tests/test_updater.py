@@ -235,6 +235,34 @@ class Swap(unittest.TestCase):
         self.assertEqual(a.apply(self.r, "apply", lambda r: True, lambda r: None), "done")
         self.assertEqual((self.r / "setup" / "jazai_setup.py").read_text(), "new")
 
+    def test_a_blocked_update_is_told_to_the_reopened_jazai_once(self):
+        local = self.r / "local"
+        for f in ("venv/Scripts/pythonw.exe", "app/src/app/ui/chat_app.py"):
+            (self.r / f).parent.mkdir(parents=True, exist_ok=True); (self.r / f).write_text("")
+        (self.r / "app" / "VERSION").write_text("0.1.12")
+        (self.r / "app.new").mkdir(exist_ok=True)
+        note = local / "JazAI" / "logs" / "update-failed.txt"
+        seen = []
+        def blocked(*args, **kwargs):
+            raise PermissionError(5, "Access is denied")
+        real = a.apply
+        def apply(root, mode, launcher):
+            return real(root, mode, launcher=launcher, rename=blocked)
+        old = os.getcwd()
+        try:
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}), mock.patch.object(a, "apply", apply), \
+                    mock.patch.object(a, "relaunch", lambda root: seen.append(note.is_file())):
+                self.assertEqual(a.main(["--root", str(self.r)]), 1)
+                self.assertEqual(seen, [True])          # reopened once, with the note already there
+                text = u.take_failed_update(self.r / "app")
+                self.assertIn("did not work, so this is JazAI 0.1.12", text)
+                self.assertIn("Quit Ollama", text)
+                self.assertEqual(u.take_failed_update(self.r / "app"), "")
+                a.note_result(self.r, "apply", "failed: x")
+                a.note_result(self.r, "apply", "done")
+                self.assertFalse(note.exists())
+        finally: os.chdir(old)
+
     def test_an_unexpected_error_still_reopens_jazai(self):
         old = os.getcwd()
         try:

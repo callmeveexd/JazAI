@@ -445,8 +445,11 @@ You are JazAI, a personal AI assistant.
             on_answer(answer)
 
         # Explicit storage is allowed only when unlocked.
-        if self.observation_enabled:
-            self.remember(user_message)
+        if self.observation_enabled and not self.remember(user_message):
+            # Saving is on, so say that this one is not in memory (nobody sees the printed warning).
+            not_saved = getattr(self, "not_saved", None)
+            if not_saved is not None and self.observation_enabled:
+                not_saved()
 
         return answer
 

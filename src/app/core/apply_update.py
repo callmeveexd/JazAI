@@ -21,9 +21,26 @@ from pathlib import Path
 PIP_SECONDS = 3600      # a stalled pip must not keep JazAI closed for ever
 
 
+def _logs(root: Path) -> Path:
+    return Path(os.environ.get("LOCALAPPDATA", str(root.parent))) / "JazAI" / "logs"
+
+
+def note_result(root: Path, mode: str, result: str):
+    """JazAI has no window while this runs, so what went wrong is left for the reopened one to show (updater.take_failed_update)."""
+    try:
+        note = _logs(root) / "update-failed.txt"
+        if result == "done":
+            note.unlink(missing_ok=True)
+        else:
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text("%s\n%s\n" % (mode, result), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def log_to(root: Path, text: str):
     try:
-        folder = Path(os.environ.get("LOCALAPPDATA", str(root.parent))) / "JazAI" / "logs"
+        folder = _logs(root)
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "update.log", "a", encoding="utf-8") as handle:
             handle.write("%s %s\n" % (datetime.now().isoformat(timespec="seconds"), text))
@@ -192,16 +209,18 @@ def main(argv=None):
     log_to(root, "%s: waiting for JazAI (pid %d) to close" % (args.mode, args.pid))
     if not wait_for_exit(args.pid):
         log_to(root, "JazAI did not close in time; nothing changed")
+        note_result(root, args.mode, "JazAI did not close in time; nothing changed")
         return 1
     try:
-        result = apply(root, args.mode)
+        result = apply(root, args.mode, launcher=lambda _root: None)
     except Exception as error:      # never leave the user without a running JazAI
         result = "error: %s" % error
-        try:
-            relaunch(root)
-        except OSError:
-            pass
     log_to(root, "%s: %s" % (args.mode, result))
+    note_result(root, args.mode, result)      # before JazAI reopens and looks for it
+    try:
+        relaunch(root)
+    except OSError as error:
+        log_to(root, "JazAI could not be reopened (%s)" % error)
     return 0 if result == "done" else 1
 
 

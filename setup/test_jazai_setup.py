@@ -482,6 +482,18 @@ class WindowsProblemTests(Base):
             js.step_venv(ctx)
         self.assertEqual(ctx.paths.venv_python.read_text(), "works")
 
+    def test_repair_and_update_leave_an_open_jazai_alone(self):
+        ctx = self.installed("0.1.12")
+        ctx.paths.venv_python.parent.mkdir(parents=True)
+        ctx.paths.venv_python.write_text("works")
+        name = "JazAI-" + js.hashlib.sha256(str(ctx.paths.data).lower().encode("utf-8")).hexdigest()[:16]
+        with mock.patch.object(js, "open_pipes", lambda: [name]), mock.patch.object(js, "install") as steps:
+            for action in (js.repair, js.update):
+                with self.assertRaisesRegex(js.SetupError, "JazAI is open"):
+                    action(ctx)
+        steps.assert_not_called()
+        self.assertEqual(ctx.paths.venv_python.read_text(), "works")
+
     def test_uninstall_says_when_files_are_left_and_removes_the_start_menu_entry(self):
         ctx = make_ctx(self.tmp)
         ctx.paths.root.mkdir(parents=True)
