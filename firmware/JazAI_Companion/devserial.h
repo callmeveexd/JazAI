@@ -22,9 +22,11 @@ int hostFails = 0;                       // connection attempts to the PC that f
 // ------------------------------------------------------------------ sending
 static void devSend(JsonDocument &doc) {
   if (!Serial) return;                   // nobody is reading the cable
-  Serial.print('@');
-  serializeJson(doc, Serial);
-  Serial.print('\n');
+  static bool cutOff = false;            // the last line did not get out whole: end it first
+  String json;
+  serializeJson(doc, json);
+  String line = String(cutOff ? "\n@" : "@") + json + "\n";     // one write, because each write can have to wait
+  cutOff = Serial.write((const uint8_t *)line.c_str(), line.length()) != line.length();
 }
 
 static void devReply(int id, bool ok, const char *error = nullptr) {
@@ -66,8 +68,8 @@ bool discoverPc(char *host, size_t hostSize, uint16_t *port, uint32_t waitMs) {
       udp.write((const uint8_t *)DISCOVER_REQUEST, strlen(DISCOVER_REQUEST));
       udp.endPacket();
     }
-    uint32_t until = millis() + waitMs / 2;
-    while (!found && millis() < until) {
+    uint32_t asked = millis();
+    while (!found && millis() - asked < waitMs / 2) {
       int n = udp.parsePacket();
       if (n > 0) {
         char buf[32];

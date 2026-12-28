@@ -4,7 +4,8 @@ from unittest import mock
 
 tmp = tempfile.mkdtemp()
 os.environ["LOCALAPPDATA"] = tmp + "/Local"
-os.environ["HOME"] = tmp + "/Home"
+os.environ["HOME"] = os.environ["USERPROFILE"] = tmp + "/Home"     # Windows uses the second: backups go to Documents there
+os.environ["APPDATA"] = tmp + "/Roaming"
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 app = QApplication.instance() or QApplication([])

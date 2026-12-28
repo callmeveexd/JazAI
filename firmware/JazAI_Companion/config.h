@@ -33,6 +33,8 @@
 #define HAPPY_SHOW_MS     2600         // how long the happy face stays after you say thanks
 
 // Networks and touch
+#define LINK_DEAD_MS      45000        // the PC sends something at least every 20 s: after this long without a word the connection is dead
+#define PORTAL_CLOSE_MS   600000       // the setup page, opened from the settings page, gives up after this long with nobody joined
 #define FALLBACK_AFTER_MS 30000        // in Automatic, move to the next saved network after this long without reaching the PC
 #define TOUCH_MIRROR_X    true         // if taps land mirrored left-right or up-down on your board, flip these
 #define TOUCH_MIRROR_Y    true

@@ -11,6 +11,8 @@ import os
 import re
 from pathlib import Path
 
+from app.core.model_settings import replace_file
+
 DEFAULT_NAME = "JazAI"
 
 STYLES = {
@@ -49,7 +51,7 @@ def load_settings() -> dict:
     address = data.get("address_as")
     if isinstance(address, str) and (address.strip() == "" or valid_name(address)):
         result["address_as"] = address.strip()
-    if data.get("style") in STYLES:
+    if isinstance(data.get("style"), str) and data["style"] in STYLES:
         result["style"] = data["style"]
     return result
 
@@ -69,7 +71,7 @@ def save_settings(settings: dict) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(clean, indent=4), encoding="utf-8")
-    temporary.replace(path)
+    replace_file(temporary, path)
     return clean
 
 

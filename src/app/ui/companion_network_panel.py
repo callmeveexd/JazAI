@@ -5,6 +5,9 @@ the commands it displays; you type those yourself.
 """
 from __future__ import annotations
 
+import threading
+
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from app.core import companion, companion_net
@@ -23,6 +26,8 @@ PHONE_TEXT = (
 
 
 class CompanionNetworkPanel(QWidget):
+    addresses_found = Signal(str)
+
     def __init__(self, on_change=None, parent=None, load=companion.load_settings, save=companion.save_settings,
                  tailscale=companion_net.tailscale_status, addresses=companion_net.local_addresses):
         super().__init__(parent)
@@ -49,6 +54,7 @@ class CompanionNetworkPanel(QWidget):
 
         self.check_button = QPushButton("Show the addresses a board can use")
         self.check_button.clicked.connect(self.refresh_addresses)
+        self.addresses_found.connect(self.show_addresses)
         self.addresses_view = QPlainTextEdit()
         self.addresses_view.setReadOnly(True)
         self.addresses_view.setMaximumHeight(130)
@@ -62,6 +68,7 @@ class CompanionNetworkPanel(QWidget):
         self.remote_port_box = QSpinBox()
         self.remote_port_box.setRange(companion_net.MIN_PORT, companion_net.MAX_PORT)
         self.remote_port_box.setValue(settings["remote_port"])
+        self.remote_port_box.setKeyboardTracking(False)     # typing a number restarts the link once, not at every digit
         self.remote_port_box.valueChanged.connect(self.remote_port_changed)
         remote_row = QHBoxLayout()
         remote_row.addWidget(QLabel("Port for the tunnel:"))
@@ -82,6 +89,14 @@ class CompanionNetworkPanel(QWidget):
         layout.addWidget(self.commands_view)
         self.refresh_commands()
 
+    def store(self, settings):
+        try:
+            self._save(settings)
+            return True
+        except OSError as error:
+            self.port_status.setText("Could not save the companion settings: %s" % error)
+            return False
+
     # -- the port
     def apply_port(self):
         settings = self._load()
@@ -93,7 +108,8 @@ class CompanionNetworkPanel(QWidget):
             self.port_status.setText("That is the tunnel port. Pick a different one.")
             return
         settings["port"] = port
-        self._save(settings)
+        if not self.store(settings):
+            return
         self.port_status.setText("Saved. The companion link uses port %d now. Set the same port on the board." % port)
         self._on_change()
 
@@ -101,7 +117,8 @@ class CompanionNetworkPanel(QWidget):
     def remote_toggled(self, checked):
         settings = self._load()
         settings["remote"] = bool(checked)
-        self._save(settings)
+        if not self.store(settings):
+            return
         self.refresh_commands()
         self._on_change()
 
@@ -112,7 +129,8 @@ class CompanionNetworkPanel(QWidget):
             self.refresh_commands()
             return
         settings["remote_port"] = port
-        self._save(settings)
+        if not self.store(settings):
+            return
         self.refresh_commands()
         if settings["remote"]:
             self._on_change()
@@ -130,6 +148,27 @@ class CompanionNetworkPanel(QWidget):
 
     # -- what is available
     def refresh_addresses(self):
+        """Windows can take seconds to look up its own name, and Tailscale to answer: not on the window's thread."""
+        self.check_button.setEnabled(False)
+        self.addresses_view.setPlainText("Looking...")
+
+        def work():
+            try:
+                text = self.addresses_text()
+            except Exception as error:
+                text = "Could not read the addresses: %s" % error
+            try:
+                self.addresses_found.emit(text)
+            except RuntimeError:                # JazAI was closed in the meantime
+                pass
+
+        threading.Thread(target=work, name="companion-addresses", daemon=True).start()
+
+    def show_addresses(self, text):
+        self.addresses_view.setPlainText(text)
+        self.check_button.setEnabled(True)
+
+    def addresses_text(self):
         lines = []
         rows = companion_net.describe_addresses(self._addresses())
         for address, what in rows:
@@ -141,4 +180,4 @@ class CompanionNetworkPanel(QWidget):
         lines.append(status["note"])
         if status.get("name"):
             lines.append("Tailscale name: %s" % status["name"])
-        self.addresses_view.setPlainText("\n".join(lines))
+        return "\n".join(lines)

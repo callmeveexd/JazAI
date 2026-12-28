@@ -83,10 +83,12 @@ def normalize_graph(bank_id, raw):
 
     Node keys are "<bank>:<id>" so several brains can live in one picture.
     Self-links and duplicate links are dropped."""
-    facts = {}
+    facts, tags = {}, {}
     for row in (raw or {}).get("table_rows", []) or []:
         if isinstance(row, dict) and row.get("id") and row.get("fact_type"):
             facts[row["id"]] = str(row["fact_type"])
+        if isinstance(row, dict) and row.get("id") and isinstance(row.get("tags"), list):
+            tags[row["id"]] = [str(tag) for tag in row["tags"]]
     nodes, seen = [], set()
     for entry in (raw or {}).get("nodes", []) or []:
         data = entry.get("data", entry) if isinstance(entry, dict) else {}
@@ -101,6 +103,7 @@ def normalize_graph(bank_id, raw):
             "context": str(data.get("context") or ""), "date": str(data.get("date") or ""),
             "entities": _entities(data.get("entities")), "color": str(data.get("color") or ""),
             "fact": str(data.get("fact_type") or facts.get(node_id) or "memory"),
+            "tags": tags.get(node_id, []),
         })
     edges, pairs = [], set()
     for entry in (raw or {}).get("edges", []) or []:
@@ -150,17 +153,26 @@ def merge_graphs(graphs, max_cross=300):
             cross += 1
             edges.append({"a": a["key"], "b": b["key"], "type": kind, "weight": 1.0, "color": LINK_COLORS[kind]})
 
+        def link(table, name, node, kind):
+            # Only looks at other brains, and stops once there are enough links to draw:
+            # comparing every pair can take many seconds.
+            brains = table.setdefault(name, {})
+            for bank, others in brains.items():
+                if bank == node["bank"]:
+                    continue
+                for other in others:
+                    if cross >= max_cross:
+                        break
+                    add(other, node, kind)
+            brains.setdefault(node["bank"], []).append(node)
+
         for node in nodes:
             text = _norm_text(node["text"])
             if text:
-                for other in by_text.get(text, []):
-                    add(other, node, "same")
-                by_text.setdefault(text, []).append(node)
+                link(by_text, text, node, "same")
         for node in nodes:
             for name in node["entities"]:
-                for other in by_entity.get(name.lower(), []):
-                    add(other, node, "shared")
-                by_entity.setdefault(name.lower(), []).append(node)
+                link(by_entity, name.lower(), node, "shared")
     return {"nodes": nodes, "edges": edges, "banks": banks}
 
 

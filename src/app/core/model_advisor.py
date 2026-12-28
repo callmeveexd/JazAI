@@ -142,7 +142,10 @@ def _disk_free_gb(path: Path):
     probe = path
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
-    return shutil.disk_usage(probe).free / GIB, str(probe)
+    try:
+        return shutil.disk_usage(probe).free / GIB, str(probe)
+    except OSError:      # for example OLLAMA_MODELS on a drive that is not plugged in
+        return 0.0, str(probe)
 
 
 def parse_nvidia_smi(output: str):
@@ -170,7 +173,7 @@ def _nvidia(run):
     try:
         result = run(
             [exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, errors="replace", timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if result.returncode != 0:
@@ -187,7 +190,7 @@ def _other_gpus(run):
         result = run(
             ["powershell.exe", "-NoProfile", "-Command",
              "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, errors="replace", timeout=20,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         names = [n.strip() for n in result.stdout.splitlines() if n.strip()]

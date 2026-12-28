@@ -23,4 +23,4 @@ A time without am or pm means the next time that happens (so "at 5" at 2:30 pm i
 
 Limits: 100 waiting reminders, 200 characters each, up to a year ahead. Reminders work from the companion device too, since it uses the same chat.
 
-Not included yet: repeating reminders ("every day") and reading your calendar.
+Not included yet: repeating reminders ("every day") and reminders made from your calendar's events.

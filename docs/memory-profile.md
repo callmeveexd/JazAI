@@ -4,7 +4,7 @@ JazAI keeps what it remembers in a Hindsight memory bank on your own computer. T
 
 ## Mission and standing rules
 
-When JazAI starts it sets up the bank once, and again only if something is missing:
+The first time JazAI uses its memory after a start, it sets up whatever is missing in the bank:
 
 - **A retain mission** that tells Hindsight what is worth keeping: lasting facts, preferences, people, plans, routines, devices and rooms. Small talk and one-off commands are ignored, and passwords, tokens and card numbers are never kept.
 - **A reflect mission** that describes the bank as one household's people, devices and rooms.

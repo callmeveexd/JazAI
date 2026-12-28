@@ -182,7 +182,7 @@ FINGERPRINTS = [
     ("htmx", "framework", [r"\bhx-(?:get|post|swap|target)=", r"htmx(?:\.min)?\.js"]),
     ("jQuery", "library", [r"jquery(?:[-.]\d[\d.]*)?(?:\.min)?\.js"]),
     ("Bootstrap", "styling", [r"bootstrap(?:\.bundle)?(?:\.min)?\.(?:css|js)", r"class=\"[^\"]*\bcol-(?:md|lg|sm)-\d"]),
-    ("Tailwind CSS", "styling", [r"tailwind", r"class=\"[^\"]*\b(?:flex|grid) [^\"]*\bitems-center\b[^\"]*\bjustify-(?:between|center)\b"]),
+    ("Tailwind CSS", "styling", [r"tailwind", r"class=\"[^\"]{0,200}\b(?:flex|grid) [^\"]{0,200}\bitems-center\b[^\"]{0,200}\bjustify-(?:between|center)\b"]),
     ("three.js (3D / WebGL)", "graphics", [r"three(?:\.module)?(?:\.min)?\.js", r"/three@", r"\bTHREE\.", r"@react-three"]),
     ("Babylon.js (3D)", "graphics", [r"babylon(?:\.js|js)"]),
     ("PixiJS (2D WebGL)", "graphics", [r"pixi(?:\.min)?\.js"]),
@@ -238,6 +238,9 @@ def _match(pattern: str, html: str, headers: dict) -> bool:
     return bool(re.search(pattern, html, re.I))
 
 
+_META = r"<meta[^<>]{1,300}name=[\"']%s[\"'][^<>]{1,300}content=[\"'](.{0,2000}?)[\"']"
+
+
 def analyze(page: Page) -> dict:
     html, headers = page.html, page.headers
     found = {}
@@ -245,23 +248,24 @@ def analyze(page: Page) -> dict:
         hits = sum(1 for p in patterns if _match(p, html, headers))
         if hits:
             found.setdefault(group, []).append((label, hits))
-    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
-    desc = re.search(r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"'](.*?)[\"']", html, re.I | re.S)
-    generator = re.search(r"<meta[^>]+name=[\"']generator[\"'][^>]+content=[\"'](.*?)[\"']", html, re.I | re.S)
-    scripts = re.findall(r"<script\b([^>]*)>", html, re.I)
+    # Every search below is bounded: Python holds its global lock during a search, so a slow one on an odd page freezes all of JazAI.
+    title = re.search(r"<title[^<>]*>(.*?)(</title>|\Z)", html, re.I | re.S)
+    desc = re.search(_META % "description", html, re.I | re.S)
+    generator = re.search(_META % "generator", html, re.I | re.S)
+    scripts = re.findall(r"<script\b([^<>]*)>", html, re.I)
     external = [s for s in scripts if re.search(r"\bsrc=", s, re.I)]
     modules = [s for s in scripts if re.search(r"type=[\"']module[\"']", s, re.I)]
     return {
         "url": page.url, "status": page.status, "seconds": round(page.seconds, 2), "size": page.size, "truncated": page.truncated,
-        "title": _text(title.group(1)) if title else "", "description": _text(desc.group(1)) if desc else "",
+        "title": _text(title.group(1)) if title and title.group(2) else "", "description": _text(desc.group(1)) if desc else "",
         "generator": _text(generator.group(1)) if generator else "",
         "server": headers.get("server", ""), "powered_by": headers.get("x-powered-by", ""),
         "found": found, "redirects": len(page.redirects),
         "scripts": len(scripts), "external_scripts": len(external), "module_scripts": len(modules),
-        "stylesheets": len(re.findall(r"<link[^>]+rel=[\"']stylesheet[\"']", html, re.I)),
+        "stylesheets": len(re.findall(r"<link[^<>]{1,300}rel=[\"']stylesheet[\"']", html, re.I)),
         "images": len(re.findall(r"<img\b", html, re.I)), "canvases": len(re.findall(r"<canvas\b", html, re.I)),
         "videos": len(re.findall(r"<video\b", html, re.I)), "svgs": len(re.findall(r"<svg\b", html, re.I)),
-        "spa_shell": len(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.I | re.S)).split()) < 40 and bool(scripts),
+        "spa_shell": len(re.sub(r"<[^<>]+>", " ", re.sub(r"<(script|style)\b.*?(?:</\1>|\Z)", " ", html, flags=re.I | re.S)).split()) < 40 and bool(scripts),
         "security": [label for name, label in SECURITY_HEADERS if name in headers],
         "missing_security": [label for name, label in SECURITY_HEADERS if name not in headers],
         "compressed": headers.get("content-encoding", ""),
@@ -269,7 +273,7 @@ def analyze(page: Page) -> dict:
 
 
 def _text(value: str) -> str:
-    value = re.sub(r"<[^>]+>", "", value)
+    value = re.sub(r"<[^>]+>", "", value[:5000])
     value = value.replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">")
     return " ".join(value.split())[:160]
 

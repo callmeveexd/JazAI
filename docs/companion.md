@@ -2,7 +2,8 @@
 
 A companion is a small device that is JazAI's face: a round screen, a microphone and a speaker. It talks to JazAI
 running on your PC over Wi-Fi. **The PC does the listening, thinking and speaking**; the device only sends microphone
-sound and plays the sound and face states it receives. Nothing leaves your network.
+sound and plays the sound and face states it receives. Nothing leaves your network, unless you turn on the optional
+[phone hotspot path](companion-phone.md).
 
 JazAI includes a **simulator** (a round animated face in a window) so you can try everything without hardware.
 
@@ -50,7 +51,7 @@ Text messages are JSON objects with a `type`; sound is sent as binary messages.
 | `{"type":"alert","text":"..."}` | A reminder is due: ring a bell and show the text (at most 80 characters). The user puts it away with the button; the device also drops it after about 30 seconds. |
 | `{"type":"happy"}` | The person said thanks: smile for a couple of seconds. |
 | `{"type":"transcript","text":"..."}` | What JazAI heard (empty text means it did not catch anything). |
-| `{"type":"reply","text":"..."}` | The written answer, for captions. |
+| `{"type":"reply","text":"..."}` | The written answer, for captions. A very long answer is cut so that the message fits a board's 9000 byte buffer. |
 | `{"type":"speak_start","rate":24000}` | Speech sound follows. |
 | binary frames | Speech sound: 16-bit signed little-endian mono at `rate`, in pieces of up to 8192 bytes. |
 | `{"type":"speak_end"}` | Speech finished. |

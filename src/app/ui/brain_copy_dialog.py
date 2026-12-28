@@ -63,9 +63,12 @@ class CopyDialog(QDialog):
             row.setHidden(bool(needle) and needle not in item["text"].lower())
 
     def set_shown(self, on, everything=False):
+        self.list.blockSignals(True)            # one count at the end, not one per memory (that is slow with 1000 of them)
         for row in self._rows():
             if row.flags() & Qt.ItemIsUserCheckable and (everything or not row.isHidden()):
                 row.setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.list.blockSignals(False)
+        self.list.viewport().update()
         self._update()
 
     def ticked(self):

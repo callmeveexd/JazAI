@@ -10,7 +10,7 @@ Download `JazAI-Setup-X.Y.Z.exe` from the [Releases page](https://github.com/cal
 
 - The exe already contains Python, Ollama and the app, so it downloads very little. Put a `JazAI-Offline-Pack` folder next to it and the Python packages and the AI model are installed from there too, with no downloads except the optional voice models. See [docs/offline-pack.md](docs/offline-pack.md) and [docs/ollama-bundle.md](docs/ollama-bundle.md).
 - The installer is not code-signed yet, so Windows SmartScreen may warn the first time (**More info > Run anyway**). Compare its SHA-256 with the `.sha256` file next to it on the release page.
-- Every download is checked against a pinned checksum. See [setup/README.md](setup/README.md) for Repair, Update, Backup, Restore, Diagnostics and Uninstall.
+- Python, Ollama and JazAI itself are checked against a pinned checksum. See [setup/README.md](setup/README.md) for Repair, Update, Backup, Restore, Diagnostics and Uninstall.
 - JazAI updates itself: it tells you when a new release exists and installs it when you click **Update now**. See [docs/updates.md](docs/updates.md).
 
 <details>
@@ -21,7 +21,7 @@ You need Windows 10 or later, [Python 3.14](https://www.python.org/downloads/), 
 ```powershell
 git clone https://github.com/callmeveexd/JazAI.git
 cd JazAI
-py -m venv .venv
+py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 py -m pip install -r requirements.txt
 ollama pull qwen3.5:2b

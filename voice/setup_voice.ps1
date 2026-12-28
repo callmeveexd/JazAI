@@ -35,7 +35,11 @@ if (-not $python) {
 Write-Host "Using $python"
 
 New-Item -ItemType Directory -Force -Path $root | Out-Null
-if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) { & $python -m venv $venv }
+# An environment that was interrupted halfway has no pip yet; making it again repairs it.
+if (-not ((Test-Path (Join-Path $venv "Scripts\python.exe")) -and (Test-Path (Join-Path $venv "Lib\site-packages\pip")))) {
+    & $python -m venv $venv
+    if ($LASTEXITCODE -ne 0) { Write-Host "Making the voice environment failed."; exit 1 }
+}
 $venvPython = Join-Path $venv "Scripts\python.exe"
 
 & $venvPython -m pip install --upgrade pip --quiet

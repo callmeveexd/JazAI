@@ -11,6 +11,7 @@ class Client(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         os.environ["LOCALAPPDATA"] = self.tmp.name
+        vc.BASE = "http://127.0.0.1:39111"         # never the helper of a JazAI that is open on this PC
 
     def tearDown(self):
         self.tmp.cleanup()

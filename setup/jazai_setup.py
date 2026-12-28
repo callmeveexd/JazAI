@@ -12,7 +12,9 @@ Usage:  py jazai_setup.py [menu|install|repair|update|diagnostics|backup|restore
 Options: --yes  --dry-run  --offline-dir DIR  --with-node  --remove-data  --file BACKUP.zip
 """
 import argparse
+import base64
 import hashlib
+import http.client
 import json
 import re
 import os
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -73,7 +76,10 @@ class Context:
         self._log_file = None
 
     def log(self, text=""):
-        print(text, flush=True)
+        try:
+            print(text, flush=True)
+        except UnicodeEncodeError:      # output sent to a file in the Windows code page, and a name it cannot write
+            print(text.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
         try:
             self.paths.logs.mkdir(parents=True, exist_ok=True)
             if self._log_file is None:
@@ -142,18 +148,21 @@ def fetch(ctx, entry):
     ctx.log("Downloading %s ..." % entry["url"])
     partial = target.with_suffix(target.suffix + ".part")
     last = 0.0
-    with urllib.request.urlopen(entry["url"], timeout=60) as response, open(partial, "wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        done = 0
-        while True:
-            block = response.read(1024 * 1024)
-            if not block:
-                break
-            out.write(block)
-            done += len(block)
-            if total and time.time() - last > 5:
-                last = time.time()
-                ctx.log("  %d%% (%d of %d MB)" % (done * 100 // total, done >> 20, total >> 20))
+    try:
+        with urllib.request.urlopen(entry["url"], timeout=60) as response, open(partial, "wb") as out:
+            total = int(response.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                out.write(block)
+                done += len(block)
+                if total and time.time() - last > 5:
+                    last = time.time()
+                    ctx.log("  %d%% (%d of %d MB)" % (done * 100 // total, done >> 20, total >> 20))
+    except (OSError, http.client.HTTPException) as error:
+        raise SetupError("Could not download %s (%s). Check the internet connection and try again." % (entry["file"], error))
     if sha256_file(partial).lower() != expected:
         partial.unlink(missing_ok=True)
         raise SetupError("The download of %s did not match its pinned SHA-256 and was deleted." % entry["file"])
@@ -201,7 +210,8 @@ def ensure_ollama_running(ctx):
     if ctx.dry_run:
         return
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen([exe, "serve"], creationflags=flags)
+    # Ollama keeps running after setup, and Windows cannot rename or remove the folder a program runs in.
+    subprocess.Popen([exe, "serve"], creationflags=flags, cwd=str(Path.home()))
     for _ in range(40):
         if url_ok(OLLAMA_URL):
             return
@@ -219,6 +229,73 @@ def safe_extract(archive, destination):
         zf.extractall(destination)
 
 
+def ps_quote(value):
+    """Text for a single-quoted PowerShell string. PowerShell treats curly quotes as quotes too (C:\\Users\\O'Brien)."""
+    return re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", str(value))
+
+
+def rename_with_retry(source, target, seconds=20, sleep=time.sleep):
+    """Virus scanners and programs that are just closing can hold a folder for a few seconds."""
+    deadline = time.time() + seconds
+    while True:
+        try:
+            source.rename(target)
+            return
+        except OSError:
+            if time.time() >= deadline:
+                raise
+            sleep(1)
+
+
+def stop_own_ollama(ctx):
+    """Stop only the Ollama copy inside JazAI's own folder. JazAI starts it again when it needs it."""
+    folder = ctx.paths.root / "ollama"
+    if os.name != "nt" or ctx.dry_run or not (folder / "ollama.exe").is_file():
+        return
+    script = ("Get-Process ollama -ErrorAction SilentlyContinue | Where-Object { $_.Path -and "
+              "$_.Path.StartsWith('%s\\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force" % ps_quote(folder))
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def stop_leftover_voice_helper(ctx):
+    """JazAI 0.1.11 and older left the voice helper running, inside the app folder, when JazAI crashed or was ended.
+    Does nothing while JazAI itself is open."""
+    if os.name != "nt" or ctx.dry_run:
+        return
+    script = ("$all = @(Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%%'\" | Where-Object { $_.CommandLine }); "
+              "$has = { param($p, $file) $p.CommandLine.IndexOf($file, [StringComparison]::OrdinalIgnoreCase) -ge 0 }; "
+              "if (-not ($all | Where-Object { & $has $_ '%s' })) { $all | Where-Object { & $has $_ '%s' } | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }"
+              % (ps_quote(ctx.paths.app / "src" / "app" / "ui" / "chat_app.py"), ps_quote(ctx.paths.app / "voice" / "jazai_voice_helper.py")))
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def open_pipes():
+    return os.listdir(r"\\.\pipe") if os.name == "nt" else []
+
+
+def require_closed(ctx):
+    """JazAI 0.1.12 and later do not keep the app folder busy, so Windows would let it be replaced under an open window.
+    That window has a pipe (instance_name in chat_app.py), which goes away when JazAI has ended."""
+    name = "JazAI-" + hashlib.sha256(str(ctx.paths.data).lower().encode("utf-8")).hexdigest()[:16]
+    try:
+        is_open = name in open_pipes()
+    except OSError:
+        return
+    if is_open:
+        raise SetupError("JazAI is open, so nothing was changed. Close it, wait a minute (it finishes its work first) and try again.")
+
+
+IN_USE = ("JazAI's program folder is in use, so nothing was changed (%s). Close JazAI, and quit Ollama if it is running "
+          "(or restart the computer), then try again.")
+
+
 # ---------------------------------------------------------------- install steps
 def step_system(ctx):
     ctx.log("[1/9] Checking this computer")
@@ -228,8 +305,10 @@ def step_system(ctx):
             raise SetupError("JazAI needs 64-bit Windows.")
     free_gb = shutil.disk_usage(ctx.paths.local.anchor or str(ctx.paths.local)).free / 1024 ** 3
     ctx.log("  Free disk space: %.1f GB" % free_gb)
-    if free_gb < 15:
-        raise SetupError("At least 15 GB of free disk space is needed (found %.1f GB)." % free_gb)
+    # A full install needs the packages, models and memory; Repair and Update of a finished install only need working room.
+    needed = 3 if ctx.paths.venv_python.is_file() and (ctx.paths.app / "VERSION").is_file() else 15
+    if free_gb < needed:
+        raise SetupError("At least %d GB of free disk space is needed (found %.1f GB)." % (needed, free_gb))
     if sys.version_info < (3, 14):
         ctx.log("  Warning: setup is running on Python %d.%d; JazAI is tested on 3.14." % sys.version_info[:2])
 
@@ -425,11 +504,39 @@ def latest_release_entry(ctx):
         return None
 
 
+def parse_version(text):
+    match = re.fullmatch(r"v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})", (text or "").strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def installed_version(folder):
+    try:
+        return parse_version((folder / "VERSION").read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def recover_interrupted_update(ctx):
+    """If the computer stopped between the two folder moves of an update, put the version that was running back."""
+    if ctx.paths.app.exists() or ctx.dry_run:
+        return
+    for folder in (ctx.paths.root / "app.swap", ctx.paths.previous):
+        if (folder / "src" / "app" / "ui" / "chat_app.py").is_file():
+            rename_with_retry(folder, ctx.paths.app)
+            ctx.log("  An update was interrupted; the version from before it was put back.")
+            return
+
+
 def step_app(ctx):
     ctx.log("[3/9] JazAI application files")
     entry = ctx.lock["app"]
+    recover_interrupted_update(ctx)
     present = (ctx.paths.app / "src" / "app" / "ui" / "chat_app.py").is_file()
-    if present and not getattr(ctx, "refresh_app", False):
+    installed, offered = installed_version(ctx.paths.app), parse_version(entry.get("version"))
+    older = bool(present and installed and offered and installed < offered and not getattr(ctx, "repairing", False))
+    if older and not getattr(ctx, "refresh_app", False):
+        ctx.log("  JazAI %d.%d.%d is installed; this setup brings %s." % (installed + (entry["version"],)))
+    elif present and not getattr(ctx, "refresh_app", False):
         ctx.log("  Already installed at %s" % ctx.paths.app)
         return
     if getattr(ctx, "refresh_app", False):
@@ -437,7 +544,13 @@ def step_app(ctx):
         if newest:
             entry = newest
         else:
+            if present and installed and offered and installed >= offered:
+                # Never put an older version over a newer one just because GitHub could not be asked.
+                ctx.log("  Keeping the installed version. Try Update again later.")
+                return
             ctx.log("  Using the version this setup was built for (%s)." % entry["version"])
+    if present and not ctx.dry_run:
+        require_closed(ctx)
     carried = (HERE / entry["file"]).is_file()
     if carried:
         ctx.log("  Using the copy carried inside this setup (%s)." % entry["file"])
@@ -471,15 +584,61 @@ def install_app_from_zip(ctx, archive, work):
     shutil.rmtree(staging, ignore_errors=True)
     shutil.copytree(source, staging)
     if ctx.paths.app.exists():
-        shutil.rmtree(ctx.paths.previous, ignore_errors=True)
-        ctx.paths.app.rename(ctx.paths.previous)
-        ctx.log("  Previous version kept at %s" % ctx.paths.previous)
-    staging.rename(ctx.paths.app)
+        same = installed_version(ctx.paths.app) == installed_version(staging) is not None
+        spare = root / "app.swap"
+        shutil.rmtree(spare, ignore_errors=True)
+        require_closed(ctx)                 # it may have been opened again during the download
+        try:
+            ctx.paths.app.rename(spare)
+        except OSError:
+            stop_own_ollama(ctx)            # it may have been started from inside the app folder
+            stop_leftover_voice_helper(ctx)
+            try:
+                rename_with_retry(ctx.paths.app, spare)
+            except OSError as error:
+                raise SetupError(IN_USE % error)
+        try:
+            rename_with_retry(staging, ctx.paths.app)
+        except OSError as error:
+            rename_with_retry(spare, ctx.paths.app)
+            raise SetupError("The new version could not be put in place, so the old one was put back (%s). Try again." % error)
+        if same:                            # reinstalling: keep the older version you can go back to
+            shutil.rmtree(spare, ignore_errors=True)
+        else:
+            shutil.rmtree(ctx.paths.previous, ignore_errors=True)
+            try:
+                rename_with_retry(spare, ctx.paths.previous)
+                ctx.log("  Previous version kept at %s" % ctx.paths.previous)
+            except OSError as error:
+                ctx.log("  The previous version could not be kept (%s)." % error)
+    else:
+        rename_with_retry(staging, ctx.paths.app)
     ctx.log("  Installed to %s" % ctx.paths.app)
 
 
 def step_venv(ctx):
     ctx.log("[4/9] Python packages")
+    kept = ctx.paths.root / "venv.old"
+    if getattr(ctx, "rebuild_venv", False) and ctx.paths.venv.exists() and not ctx.dry_run:
+        shutil.rmtree(kept, ignore_errors=True)
+        try:
+            rename_with_retry(ctx.paths.venv, kept)     # all or nothing: deleting it in use would leave half of it
+        except OSError as error:
+            raise SetupError("JazAI's Python environment is in use, so it was not rebuilt (%s). Close JazAI and try again." % error)
+        try:
+            build_venv(ctx)
+        except BaseException:
+            shutil.rmtree(ctx.paths.venv, ignore_errors=True)
+            if not ctx.paths.venv.exists():
+                rename_with_retry(kept, ctx.paths.venv)
+                ctx.log("  The rebuild did not finish; the old environment was put back.")
+            raise
+        shutil.rmtree(kept, ignore_errors=True)
+        return
+    build_venv(ctx)
+
+
+def build_venv(ctx):
     if not ctx.paths.venv_python.is_file():
         run(ctx, [sys.executable, "-m", "venv", str(ctx.paths.venv)])
     requirements = ctx.paths.app / "requirements.txt"
@@ -574,9 +733,14 @@ def step_node(ctx):
 def desktop_folder():
     if os.name != "nt":
         return Path.home() / "Desktop"
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                         capture_output=True, text=True)
-    return Path(out.stdout.strip())
+    # Sent as Base64 so that a user name with an umlaut or accent survives the console's code page.
+    script = "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath('Desktop')))"
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, timeout=60)
+        folder = base64.b64decode(out.stdout.strip()).decode("utf-8")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        folder = ""
+    return Path(folder) if folder else Path.home() / "Desktop"
 
 
 def find_voice_python(ctx):
@@ -596,10 +760,25 @@ def find_voice_python(ctx):
     return None
 
 
+def voice_environment_ready(venv):
+    """An environment that was interrupted while it was made has a python.exe but no pip."""
+    return (venv / "Scripts" / "python.exe").is_file() and (venv / "Lib" / "site-packages" / "pip").is_dir()
+
+
+def hearing_model_ready():
+    """The hearing model is the last thing voice setup downloads. It is kept in the speech library's own cache."""
+    home = os.environ.get("HF_HOME") or str(Path.home() / ".cache" / "huggingface")
+    cache = Path(os.environ.get("HF_HUB_CACHE") or str(Path(home) / "hub"))
+    try:
+        return any(cache.glob("models--Systran--faster-whisper-base.en/snapshots/*/model.bin"))
+    except OSError:
+        return False
+
+
 def voice_ready(ctx):
     models = ctx.paths.data / "voice" / "models"
-    python = ctx.paths.data / "voice" / "venv" / "Scripts" / "python.exe"
-    return python.is_file() and (models / "kokoro-v1.0.onnx").is_file() and (models / "voices-v1.0.bin").is_file()
+    return (voice_environment_ready(ctx.paths.data / "voice" / "venv") and hearing_model_ready()
+            and (models / "kokoro-v1.0.onnx").is_file() and (models / "voices-v1.0.bin").is_file())
 
 
 def step_voice(ctx):
@@ -638,7 +817,7 @@ def step_voice(ctx):
             python = python or "python"
         venv = ctx.paths.data / "voice" / "venv"
         venv_python = venv / "Scripts" / "python.exe"
-        if not venv_python.is_file():
+        if not voice_environment_ready(venv):
             run(ctx, [python, "-m", "venv", str(venv)])
         run(ctx, [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check",
                   *offline_pip_args(ctx, "voice-wheels"), "-r", str(requirements)])
@@ -657,11 +836,16 @@ def step_shortcut(ctx):
     script = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
         "$s.TargetPath='%s';$s.Arguments='\"%s\"';$s.WorkingDirectory='%s';$s.Save()"
-        % (link, ctx.paths.venv_pythonw, ctx.paths.app / "src" / "app" / "ui" / "chat_app.py", ctx.paths.app)
+        # Not started inside app: programs JazAI opens inherit the folder, and it must be free when an update swaps it.
+        % tuple(map(ps_quote, (link, ctx.paths.venv_pythonw, ctx.paths.app / "src" / "app" / "ui" / "chat_app.py", ctx.paths.root)))
     )
     run(ctx, ["powershell", "-NoProfile", "-Command", script])
     ctx.log("  Created %s" % link)
     install_setup_tools(ctx)
+
+
+def start_menu_link():
+    return Path(os.environ.get("APPDATA", str(Path.home()))) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "JazAI Setup.lnk"
 
 
 def install_setup_tools(ctx):
@@ -676,12 +860,11 @@ def install_setup_tools(ctx):
             shutil.copy2(source, tools / name)
     if os.name != "nt":
         return
-    menu_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-    link = menu_dir / "JazAI Setup.lnk"
+    link = start_menu_link()
     script = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
         "$s.TargetPath='%s';$s.Arguments='\"%s\"';$s.WorkingDirectory='%s';$s.Save()"
-        % (link, ctx.paths.venv_pythonw, tools / "jazai_setup_gui.py", tools)
+        % tuple(map(ps_quote, (link, ctx.paths.venv_pythonw, tools / "jazai_setup_gui.py", tools)))
     )
     run(ctx, ["powershell", "-NoProfile", "-Command", script], check=False)
     ctx.log("  Added 'JazAI Setup' to the Start menu (Repair, Update, Backup, Restore, Diagnostics).")
@@ -722,15 +905,21 @@ def repair(ctx):
         ctx.log("Setup is running from JazAI's own environment, so it will reinstall missing packages instead of rebuilding it.")
         ctx.log("For a full rebuild run JazAI-Setup.ps1 repair from PowerShell.")
     elif ctx.paths.venv.exists() and ctx.ask("Delete and rebuild JazAI's Python environment?"):
-        if not ctx.dry_run:
-            shutil.rmtree(ctx.paths.venv, ignore_errors=True)
-    install(ctx)
+        ctx.rebuild_venv = True         # step_venv swaps it, and keeps the old one if the rebuild fails
+    ctx.repairing = True
+    try:
+        install(ctx)
+    finally:
+        ctx.repairing = ctx.rebuild_venv = False
 
 
 def update(ctx):
     ctx.log("Update: downloading the newest JazAI files. Your data and settings are kept.")
     ctx.refresh_app = True
-    install(ctx)
+    try:
+        install(ctx)
+    finally:
+        ctx.refresh_app = False
 
 
 # ---------------------------------------------------------------- diagnostics, backup, restore, uninstall
@@ -814,11 +1003,22 @@ def uninstall(ctx):
     ctx.log("JazAI's own Ollama copy (inside the JazAI folder) is removed with it.")
     if not ctx.ask("Remove JazAI?", default=False):
         return
+    left = False
     if not ctx.dry_run:
-        shutil.rmtree(p.root, ignore_errors=True)
-        link = desktop_folder() / "JazAI.lnk"
-        link.unlink(missing_ok=True)
-    ctx.log("JazAI program files removed.")
+        stop_own_ollama(ctx)
+        stop_leftover_voice_helper(ctx)
+        for _ in range(5):
+            shutil.rmtree(p.root, ignore_errors=True)
+            left = p.root.exists()
+            if not left:
+                break
+            time.sleep(1)
+        for link in (desktop_folder() / "JazAI.lnk", start_menu_link()):
+            link.unlink(missing_ok=True)
+    if left:
+        ctx.log("Some files in %s are in use and could not be removed. Close JazAI (or restart the computer) and run Uninstall again." % p.root)
+    else:
+        ctx.log("JazAI program files removed.")
     if ctx.remove_data:
         if ctx.yes or input("Type DELETE to also delete settings and the Knowledge Library: ").strip() == "DELETE":
             if not ctx.dry_run:
@@ -831,6 +1031,10 @@ ACTIONS = {
     "install": install, "repair": repair, "update": update, "diagnostics": diagnostics,
     "backup": backup, "restore": restore, "uninstall": uninstall,
 }
+
+
+# A file in use or a damaged backup is explained in one line, not with a traceback.
+PROBLEMS = (SetupError, OSError, zipfile.BadZipFile, http.client.HTTPException)
 
 
 def menu(ctx):
@@ -847,7 +1051,7 @@ def menu(ctx):
         if choice.isdigit() and 1 <= int(choice) <= len(items):
             try:
                 ACTIONS[items[int(choice) - 1][1]](ctx)
-            except SetupError as error:
+            except PROBLEMS as error:
                 ctx.log("\nProblem: %s" % error)
 
 
@@ -871,7 +1075,7 @@ def main(argv=None):
             restore(ctx, args.file)
         else:
             ACTIONS[args.action](ctx)
-    except SetupError as error:
+    except PROBLEMS as error:
         ctx.log("\nProblem: %s" % error)
         return 1
     return 0

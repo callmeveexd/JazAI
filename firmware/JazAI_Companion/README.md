@@ -42,7 +42,9 @@ To go back to Waveshare's demo, flash their `FactoryOnly` image at 0x0 the same 
    Allow JazAI through the Windows firewall on private networks when asked.
 4. The board shows a 6-digit code. Type it into Settings > Companion and press **Pair**. The face appears.
 
-Pairing is remembered. To start over, hold **BOOT** while plugging the board in (about 3 seconds).
+Pairing is remembered. To start over, switch the board on and, as soon as **JazAI** appears on the
+screen, press **BOOT** and hold it for 3 seconds. (Not earlier: holding BOOT while plugging in starts the chip's flashing
+mode, and the screen stays black until you unplug it.)
 
 ## Using it
 
@@ -153,7 +155,7 @@ Open the serial monitor at 115200 baud (the COM port of the board).
 
 | What you see | What to try |
 | --- | --- |
-| Screen stays black | Re-flash; check the USB cable carries data. |
+| Screen stays black | Unplug it and plug it in again without touching BOOT. Then re-flash; check the USB cable carries data. |
 | "Cannot reach the PC" | Wrong PC address, or "Allow devices on my network" is off, or the firewall blocks JazAI. The PC and board must be on the same Wi-Fi (2.4 GHz). |
 | Code never appears | Make sure JazAI is running and the companion link is on. |
 | "Not paired" after a reinstall | The board forgets the old pairing by itself and shows a new code. |

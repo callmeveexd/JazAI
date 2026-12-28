@@ -13,7 +13,7 @@ Run once from the JazAI folder in PowerShell:
 powershell -ExecutionPolicy Bypass -File voice\setup_voice.ps1
 ```
 
-Add `-InstallPython` if you have no Python 3.12 or 3.13 (it installs 3.13 with winget). It builds a separate environment in `%LOCALAPPDATA%\JazAI\voice` and downloads about 400 MB of speech models, checked against pinned checksums. JazAI itself keeps using its own Python.
+Add `-InstallPython` if you have no Python 3.12 or 3.13 (it installs 3.13 with winget). It builds a separate environment in `%LOCALAPPDATA%\JazAI\voice` and downloads about 500 MB of speech models. The speaking files are checked against pinned checksums; the hearing model comes from Hugging Face through the speech library. JazAI itself keeps using its own Python.
 
 If the download stops with `CERTIFICATE_VERIFY_FAILED`, update JazAI and run the setup again. If the talk button says "Voice files missing", choose Repair in JazAI Setup.
 

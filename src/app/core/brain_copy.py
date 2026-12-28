@@ -8,6 +8,7 @@ never written to, and nothing is moved or deleted. Memories already in this brai
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import date
 
@@ -24,6 +25,12 @@ def norm(text):
     return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
+def copy_tag(text):
+    """Marks a copy with the memory it came from. The memory service rewords what it stores,
+    so the text alone does not show that a memory was copied before."""
+    return "copy-" + hashlib.sha256(norm(text).encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def read_brain(bank_id, base_url=brain_graph.DEFAULT_URL):
     """Read one brain (read-only)."""
     return brain_graph.fetch_graph(bank_id, base_url, limit=FETCH_LIMIT)
@@ -32,6 +39,7 @@ def read_brain(bank_id, base_url=brain_graph.DEFAULT_URL):
 def candidates(source_graph, dest_graph):
     """Memories in the source brain, each marked 'duplicate' when this brain already holds the same text."""
     have = {norm(n.get("text") or n.get("label")) for n in dest_graph.get("nodes", [])}
+    copied = {tag for n in dest_graph.get("nodes", []) for tag in n.get("tags") or []}
     items = []
     for node in source_graph.get("nodes", []):
         text = str(node.get("text") or node.get("label") or "").strip()
@@ -39,7 +47,7 @@ def candidates(source_graph, dest_graph):
             continue
         items.append({"key": node["key"], "label": node.get("label") or text[:80], "text": text,
                       "context": node.get("context") or "", "date": node.get("date") or "",
-                      "duplicate": norm(text) in have})
+                      "duplicate": norm(text) in have or copy_tag(text) in copied})
     return items
 
 
@@ -51,7 +59,7 @@ def build_item(candidate, source_name, today=None):
         context += " Originally recorded %s." % str(candidate["date"])[:10]
     if candidate.get("context"):
         context += " Original context: %s" % candidate["context"]
-    return {"content": candidate["text"], "context": context[:1000], "tags": list(TAGS)}
+    return {"content": candidate["text"], "context": context[:1000], "tags": TAGS + [copy_tag(candidate["text"])]}
 
 
 def copy_memories(retain, dest_bank, source_bank, chosen, source_name, today=None, progress=None):

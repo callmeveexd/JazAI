@@ -19,6 +19,9 @@ from app.core import brain_copy, brain_graph
 from app.ui.brain_copy_dialog import CopyDialog
 
 
+FRAME_MS = 33
+
+
 class MinimizeButton(QPushButton):
     """Small square button whose minus or plus is drawn in the exact middle (a text glyph sits off-centre)."""
 
@@ -89,9 +92,11 @@ class BrainMapView(QWidget):
         self._focus_goal = None
         self._glide = None
         self.repel, self.length = 1.0, 1.0
+        self.run_task = None            # set by the page: settles the layout on another thread, so the window never freezes
+        self._layout_job = 0
         self._last_tick = time.monotonic()
         self.timer = QTimer(self)
-        self.timer.setInterval(33)
+        self.timer.setInterval(FRAME_MS)
         self.timer.timeout.connect(self._tick)
 
     def showEvent(self, event):
@@ -108,11 +113,36 @@ class BrainMapView(QWidget):
         self.message = text
         self.update()
 
-    def set_graph(self, merged, current_bank=None):
-        signature = (tuple(sorted(n["key"] for n in merged["nodes"])), len(merged["edges"]), current_bank)
+    @staticmethod
+    def _sign(merged, current_bank):
+        return (tuple(sorted(n["key"] for n in merged["nodes"])), len(merged["edges"]), current_bank)
+
+    def layout_task(self, current_bank=None):
+        """A function that settles the layout for a graph, to be called on another thread (it touches no widget).
+        It returns None when the picture would stay as it is."""
+        signature, previous, repel, length = self._signature, dict(self.pos), self.repel, self.length
+
+        def settle(merged):
+            if self._sign(merged, current_bank) == signature and previous:
+                return None
+            return self._settled(merged["nodes"], merged["edges"], previous, repel, length)
+
+        return settle
+
+    @staticmethod
+    def _settled(nodes, edges, previous, repel, length):
+        # Settle completely before showing anything, so the map never wobbles on screen.
+        layout = brain_graph.ForceLayout(nodes, edges, previous=previous, repel=repel, length=length)
+        layout.alpha = 1.0
+        layout.settle(400 if len(nodes) <= 400 else 200)
+        return layout.positions()
+
+    def set_graph(self, merged, current_bank=None, positions=None):
+        signature = self._sign(merged, current_bank)
         if signature == self._signature and self.pos:
             return                      # same memories: keep the picture exactly as it is
         self._signature = signature
+        self._layout_job += 1           # a "forces" layout still being worked out is for the old picture
         previous = dict(self.pos)
         self.nodes, self.edges, self.banks = merged["nodes"], merged["edges"], merged["banks"]
         order = ([current_bank] if current_bank in self.banks else []) + [b for b in self.banks if b != current_bank]
@@ -126,11 +156,9 @@ class BrainMapView(QWidget):
                 self.degree[e["b"]] += 1
                 self.neighbors[e["a"]].add(e["b"])
                 self.neighbors[e["b"]].add(e["a"])
-        # Settle completely before showing anything, so the map never wobbles on screen.
-        layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=previous, repel=self.repel, length=self.length)
-        layout.alpha = 1.0
-        layout.settle(400 if len(self.nodes) <= 400 else 200)
-        self.pos = layout.positions()
+        if positions is None or any(key not in positions for key in self.by_key):
+            positions = self._settled(self.nodes, self.edges, previous, self.repel, self.length)
+        self.pos = {key: positions[key] for key in self.by_key}
         self.selected = self.hover = None
         self.path = []
         self._glide = self._focus_goal = None
@@ -233,10 +261,24 @@ class BrainMapView(QWidget):
         self.repel, self.length = repel, length
         if not self.nodes:
             return
-        layout = brain_graph.ForceLayout(self.nodes, self.edges, previous=self.pos, repel=repel, length=length)
-        layout.alpha = 0.8
-        layout.settle(250)
-        end = layout.positions()
+        self._layout_job += 1
+        job, nodes, edges, previous = self._layout_job, self.nodes, self.edges, dict(self.pos)
+
+        def work(_progress=None):
+            layout = brain_graph.ForceLayout(nodes, edges, previous=previous, repel=repel, length=length)
+            layout.alpha = 0.8
+            layout.settle(250)
+            return job, layout.positions()
+
+        if self.run_task is None:
+            self._forces_settled(work())
+        else:
+            self.run_task(work, self._forces_settled, None)
+
+    def _forces_settled(self, result):
+        job, end = result
+        if job != self._layout_job:
+            return                      # the sliders or the memories changed again meanwhile
         if self.isVisible():
             self._glide = {"start": dict(self.pos), "end": end, "n": 0}
         else:
@@ -400,7 +442,21 @@ class BrainMapView(QWidget):
         return _color(node["color"])
 
     def paintEvent(self, event):
+        started = time.perf_counter()
         p = QPainter(self)
+        try:
+            self._paint(p)
+        finally:
+            p.end()
+        # A big brain can take longer to draw than the time between two frames. Without this the window would only draw.
+        self._pace(1000 * (time.perf_counter() - started))
+
+    def _pace(self, milliseconds):
+        wanted = max(FRAME_MS, min(1000, int(3 * milliseconds)))
+        if abs(wanted - self.timer.interval()) > 10 or (wanted == FRAME_MS and self.timer.interval() != FRAME_MS):
+            self.timer.setInterval(wanted)
+
+    def _paint(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.fillRect(self.rect(), QColor("#0b0e14"))
@@ -514,6 +570,8 @@ class BrainPage(QWidget):
         self.setStyleSheet(PANEL_CSS)
 
         self.view = BrainMapView(self)
+        self.view.run_task = run_task
+        self.reload_again = False
         self.hidden_facts, self.fact_boxes = set(), {}
         self.picker_collapsed = self.explore_collapsed = False
         self.view.selection_changed.connect(self._selection)
@@ -577,7 +635,10 @@ class BrainPage(QWidget):
         self.chat_log = QTextEdit()
         self.chat_log.setDocument(chat_document)
         self.chat_log.setReadOnly(True)
-        chat_document.contentsChanged.connect(lambda: QTimer.singleShot(0, self._scroll_chat))
+        self.scroll_timer = QTimer(self)        # belongs to the page, so it never fires for a page that is gone
+        self.scroll_timer.setSingleShot(True)
+        self.scroll_timer.timeout.connect(self._scroll_chat)
+        chat_document.contentsChanged.connect(self.scroll_timer.start)
         cl.addWidget(self.chat_log, 1)
         self.chat_line = QLineEdit()
         self.chat_line.setPlaceholderText("Type to JazAI...")
@@ -635,11 +696,14 @@ class BrainPage(QWidget):
     # ---- loading
     def reload(self, *_):
         if self.loading:
+            self.reload_again = self.reload_again or self.picked != self.loading_banks
             return
         self.loading = True
+        self.loading_banks = set(self.picked)
         self.status.setText("Reading memories...")
         wanted = list(self.picked)
         base = self.base_url
+        here, settle = self.current_bank, self.view.layout_task(self.current_bank)
 
         def work(_progress=None):
             banks = brain_graph.list_banks(base)
@@ -647,32 +711,37 @@ class BrainPage(QWidget):
             for bank_id in wanted:
                 if any(b["id"] == bank_id for b in banks):
                     graphs[bank_id] = brain_graph.fetch_graph(bank_id, base)
-            return banks, graphs
+            ordered = [graphs[b] for b in [here] + sorted(set(wanted) - {here}) if b in graphs]
+            merged = brain_graph.merge_graphs(ordered) if ordered else None
+            return banks, merged, settle(merged) if merged else None
 
         self.run_task(work, self._loaded, self._failed)
 
     def _loaded(self, result):
         self.loading = False
-        banks, graphs = result
+        banks, merged, positions = result
         self.available = banks
         self._build_boxes()
-        ordered = [graphs[b] for b in [self.current_bank] + sorted(self.picked - {self.current_bank}) if b in graphs]
-        if not ordered:
+        if self.reload_again:           # other brains were ticked while this was being read
+            self.reload_again = False
+            self.reload()
+            return
+        if merged is None:
             self.view.set_graph({"nodes": [], "edges": [], "banks": []}, self.current_bank)
             self.refresh_explore()
             self.status.setText("This brain has no memories yet.")
             return
-        merged = brain_graph.merge_graphs(ordered)
-        self.view.set_graph(merged, self.current_bank)
+        self.view.set_graph(merged, self.current_bank, positions)
         self.refresh_explore()
         cross = sum(1 for e in merged["edges"] if e["type"] in ("same", "shared"))
         text = "%d memories" % len(merged["nodes"])
-        if len(ordered) > 1:
+        if len(merged["banks"]) > 1:
             text += ", %d links between brains" % cross
         self.status.setText(text + ". Drag to rotate, scroll to zoom, right-drag to move, double-click to reset, shift-click a second memory to trace a path.")
 
     def _failed(self, error):
         self.loading = False
+        self.reload_again = False
         self.view.set_message("Could not read the brain from Hindsight yet (%s). It may still be starting; "
                               "press Refresh in a moment." % str(error)[:120])
         self.status.setText("Hindsight is not answering.")
@@ -737,9 +806,12 @@ class BrainPage(QWidget):
             self.status.setText("That brain has no memories to copy.")
             return
         dialog = CopyDialog(source["name"], items, self)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        chosen = dialog.ticked()
+        try:
+            if dialog.exec() != QDialog.Accepted:
+                return
+            chosen = dialog.ticked()
+        finally:
+            dialog.deleteLater()        # it belongs to this page, so it would stay in memory until JazAI closes
         if chosen and self.confirm_copy(source["name"], len(chosen)):
             self.start_copy(source, chosen)
 

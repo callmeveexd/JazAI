@@ -5,6 +5,7 @@ JazAI normally runs from. Uses only the standard library.
 
   apply:    app.new (already downloaded and verified) becomes app; the old app is kept
             as app.previous. If installing the new packages fails, the old app comes back.
+            The old app waits in app.swap until the new one is complete.
   rollback: app and app.previous trade places.
 Your settings, memory and models live elsewhere and are never touched.
 """
@@ -16,6 +17,8 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+PIP_SECONDS = 3600      # a stalled pip must not keep JazAI closed for ever
 
 
 def log_to(root: Path, text: str):
@@ -30,9 +33,13 @@ def log_to(root: Path, text: str):
 
 def pid_running(pid: int) -> bool:
     if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, text=True,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        return str(pid) in out
+        # Compared as bytes: tasklist answers in the console's code page (its German "no tasks" text does not decode as cp1252).
+        try:
+            out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, timeout=30,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        except (OSError, subprocess.SubprocessError):
+            return True         # unknown: keep waiting
+        return str(pid).encode("ascii") in (out or b"")
     try:
         os.kill(pid, 0)
         return True
@@ -40,7 +47,8 @@ def pid_running(pid: int) -> bool:
         return False
 
 
-def wait_for_exit(pid: int, seconds: float = 90, running=pid_running):
+def wait_for_exit(pid: int, seconds: float = 600, running=pid_running):
+    # JazAI finishes the reply it is writing (up to 5 minutes) and stops its memory service before it exits.
     deadline = time.time() + seconds
     while pid and running(pid) and time.time() < deadline:
         time.sleep(0.5)
@@ -66,69 +74,109 @@ def install_packages(root: Path):
     if not python.is_file() or not requirements.is_file():
         return False
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)],
-                          creationflags=flags).returncode == 0
+    try:
+        return subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)],
+                              creationflags=flags, timeout=PIP_SECONDS).returncode == 0
+    except (OSError, subprocess.SubprocessError) as error:
+        log_to(root, "pip did not finish: %s" % type(error).__name__)
+        return False
 
 
 def relaunch(root: Path):
     pythonw = root / "venv" / "Scripts" / "pythonw.exe"
     script = root / "app" / "src" / "app" / "ui" / "chat_app.py"
     if pythonw.is_file() and script.is_file():
-        subprocess.Popen([str(pythonw), str(script)], cwd=str(root / "app"))
+        # Not inside app: every program JazAI starts inherits this folder, and Windows cannot rename a folder that is in use.
+        subprocess.Popen([str(pythonw), str(script)], cwd=str(root))
+
+
+def discard(folder: Path) -> bool:
+    """Remove a folder in one move, so a file in use can never leave half of it behind."""
+    if not folder.exists():
+        return True
+    trash = folder.with_name("app.trash-%d" % time.time_ns())
+    try:
+        folder.rename(trash)
+    except OSError:
+        return False
+    shutil.rmtree(trash, ignore_errors=True)
+    return True
+
+
+def refresh_setup_tools(root: Path):
+    """The Start menu's JazAI Setup is a copy; keep it at the same version as the app."""
+    tools = root / "setup"
+    if not tools.is_dir():
+        return
+    for name in ("jazai_setup.py", "jazai_setup_gui.py", "components.lock.json"):
+        try:
+            fresh = (root / "app" / "setup" / name).read_bytes()
+            if not (tools / name).is_file() or (tools / name).read_bytes() != fresh:
+                (tools / name).write_bytes(fresh)
+        except OSError:
+            pass
+
+
+def _requirements(folder: Path) -> bytes:
+    try:
+        return (folder / "requirements.txt").read_bytes()
+    except OSError:
+        return b""
 
 
 def apply(root: Path, mode: str, packages=install_packages, launcher=relaunch, rename=rename_with_retry) -> str:
-    app, new, previous = root / "app", root / "app.new", root / "app.previous"
-    spare = root / "app.swap"
-    shutil.rmtree(spare, ignore_errors=True)
-    if mode == "apply":
-        if not new.is_dir():
-            return "nothing staged"
-        shutil.rmtree(previous, ignore_errors=True)
-        try:
-            rename(app, previous)
-        except OSError as error:
-            launcher(root)          # nothing changed: just reopen the current version
-            return "failed: could not move the current version (%s)" % error
-        try:
-            rename(new, app)
-        except OSError as error:
-            rename(previous, app)
-            launcher(root)
-            return "failed: could not put the new version in place (%s)" % error
-    elif mode == "rollback":
-        if not previous.is_dir():
-            return "no previous version"
-        try:
-            rename(app, spare)
-        except OSError as error:
-            launcher(root)
-            return "failed: could not move the current version (%s)" % error
-        try:
-            rename(previous, app)
-            rename(spare, previous)
-        except OSError as error:
-            if not app.exists():
-                rename(spare, app)
-            launcher(root)
-            return "failed: rollback was interrupted (%s)" % error
-    else:
+    app, previous, spare = root / "app", root / "app.previous", root / "app.swap"
+    if mode not in ("apply", "rollback"):
         return "unknown mode"
+    source = root / "app.new" if mode == "apply" else previous
+    if not source.is_dir():
+        launcher(root)
+        return "nothing staged" if mode == "apply" else "no previous version"
+    for leftover in root.glob("app.trash-*"):
+        shutil.rmtree(leftover, ignore_errors=True)
+    if app.is_dir():
+        discard(spare)
+    try:
+        rename(app, spare)
+    except OSError as error:
+        launcher(root)          # nothing changed: just reopen the current version
+        return "failed: could not move the current version (%s)" % error
+    try:
+        rename(source, app)
+    except OSError as error:
+        rename(spare, app)
+        launcher(root)
+        return ("failed: could not put the new version in place (%s)" if mode == "apply"
+                else "failed: rollback was interrupted (%s)") % error
     if not packages(root):
-        # new packages would not install: put the old program back
+        # the packages would not install: put the program that was running back
+        changed = _requirements(app) != _requirements(spare)
+        try:
+            rename(app, source)
+            try:
+                rename(spare, app)
+            except OSError:
+                rename(source, app)
+                raise
+        except OSError as error:
+            launcher(root)
+            return "failed: packages did not install and the folders could not be swapped back (%s)" % error
+        if changed:
+            packages(root)      # pip may have replaced some packages before it failed
         if mode == "apply":
-            shutil.rmtree(spare, ignore_errors=True)
-            rename(app, spare)
-            rename(previous, app)
-            shutil.rmtree(spare, ignore_errors=True)
+            discard(source)
             result = "failed: packages did not install, old version restored"
         else:
-            rename(app, spare)
-            rename(previous, app)
-            rename(spare, previous)
             result = "failed: packages did not install, nothing changed"
         launcher(root)
         return result
+    # Only now is the older copy given up, so there is always a version to go back to.
+    if discard(previous):
+        try:
+            rename(spare, previous)
+        except OSError as error:
+            log_to(root, "the old version could not be kept for going back (%s)" % error)
+    refresh_setup_tools(root)
     launcher(root)
     return "done"
 
@@ -147,11 +195,18 @@ def main(argv=None):
         return 1
     try:
         result = apply(root, args.mode)
-    except OSError as error:
+    except Exception as error:      # never leave the user without a running JazAI
         result = "error: %s" % error
+        try:
+            relaunch(root)
+        except OSError:
+            pass
     log_to(root, "%s: %s" % (args.mode, result))
     return 0 if result == "done" else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    if Path(__file__).resolve().parent.name.startswith("jazai-swap-"):
+        shutil.rmtree(Path(__file__).resolve().parent, ignore_errors=True)
+    sys.exit(code)

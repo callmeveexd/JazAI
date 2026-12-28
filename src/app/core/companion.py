@@ -18,16 +18,18 @@ Safety:
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 from pathlib import Path
 
-from app.core import companion_net, companion_ui, companion_discovery
+from app.core import companion_net, companion_ui, companion_discovery, safe_files
 
 PORT = 3920
 REMOTE_PORT = 3921                  # a second listener, only with "internet path" on: the Tailscale Funnel points here
@@ -43,6 +45,9 @@ MAX_TEXT_MESSAGE = 8 * 1024
 MAX_AUDIO_BYTES = 16000 * 2 * 30          # 30 seconds of 16 kHz 16-bit mono
 MAX_SAY_CHARS = 1000
 SPEECH_PIECE = 280
+MAX_FRAME_TEXT = 8000                     # a board drops the link when one message is longer than its 9000 byte buffer
+MAX_CONNECTIONS = 100                     # per listener, paired or not (the loop used on Windows can watch 512 sockets)
+CLOSE_WAIT = 1.0                          # how long stop() waits for the devices to say goodbye
 ALERT_CHARS = 80
 THANKS = re.compile(r"\b(thanks|thank you|thank u|thx|cheers|nice work|well done|good job|great job)\b", re.I)
 
@@ -57,10 +62,26 @@ def settings_file() -> Path:
     return local_dir() / "config" / "companion.json"
 
 
+_file_lock = threading.Lock()           # the window and the server thread both use the file
+
+
+def _patiently(action, tries=8, pause=0.05):
+    """Windows refuses to open or replace a file while a virus scanner has it open; that passes in a moment."""
+    for left in reversed(range(tries)):
+        try:
+            return action()
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(pause)
+
+
 def load_settings() -> dict:
     out = {"enabled": False, "network": False, "devices": {}, "port": PORT, "remote": False, "remote_port": REMOTE_PORT}
     try:
-        data = json.loads(settings_file().read_text(encoding="utf-8-sig"))
+        with _file_lock:
+            text = _patiently(lambda: settings_file().read_text(encoding="utf-8-sig"))
+        data = json.loads(text)
         out["enabled"] = bool(data.get("enabled", False))
         out["network"] = bool(data.get("network", False))
         out["port"] = companion_net.valid_port(data.get("port", PORT)) or PORT
@@ -72,22 +93,37 @@ def load_settings() -> dict:
         if isinstance(devices, dict):
             out["devices"] = {str(k)[:40]: {"name": str(v.get("name", ""))[:40], "hash": str(v.get("hash", ""))}
                               for k, v in devices.items() if isinstance(v, dict) and v.get("hash")}
-    except (OSError, ValueError, AttributeError, TypeError):
+    except FileNotFoundError:
         pass
+    except OSError as error:                # it is there but cannot be read now: saving must not wipe the pairings
+        out["unreadable"] = str(error)
+    except (ValueError, AttributeError, TypeError):
+        safe_files.keep_damaged(settings_file())
     return out
 
 
 def save_settings(settings: dict) -> None:
+    if settings.get("unreadable"):
+        raise OSError("the settings file could not be read (%s)" % settings["unreadable"])
     path = settings_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"enabled": bool(settings.get("enabled")),
-                                     "network": bool(settings.get("network")),
-                                     "port": companion_net.valid_port(settings.get("port", PORT)) or PORT,
-                                     "remote": bool(settings.get("remote")),
-                                     "remote_port": companion_net.valid_port(settings.get("remote_port", REMOTE_PORT)) or REMOTE_PORT,
-                                     "devices": settings.get("devices", {})}, indent=4), encoding="utf-8")
-    temporary.replace(path)
+    text = json.dumps({"enabled": bool(settings.get("enabled")),
+                       "network": bool(settings.get("network")),
+                       "port": companion_net.valid_port(settings.get("port", PORT)) or PORT,
+                       "remote": bool(settings.get("remote")),
+                       "remote_port": companion_net.valid_port(settings.get("remote_port", REMOTE_PORT)) or REMOTE_PORT,
+                       "devices": settings.get("devices", {})}, indent=4)
+
+    def write():
+        with open(temporary, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())         # so a power cut cannot leave an empty file and lose the pairings
+
+    with _file_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        _patiently(write)
+        _patiently(lambda: temporary.replace(path))
 
 
 def clock_fields(now: float | None = None) -> dict:
@@ -98,6 +134,14 @@ def clock_fields(now: float | None = None) -> dict:
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def fit_frame(text: str) -> str:
+    """The start of `text` that fits in one message to a board (letters outside ASCII take 6 or 12 bytes each)."""
+    text = str(text or "")[:MAX_FRAME_TEXT]
+    while len(json.dumps(text)) > MAX_FRAME_TEXT:
+        text = text[:len(text) * 3 // 4]
+    return text
 
 
 def split_for_speech(text: str, limit: int = SPEECH_PIECE) -> list:
@@ -120,7 +164,7 @@ def split_for_speech(text: str, limit: int = SPEECH_PIECE) -> list:
 
 # ---------------------------------------------------------------- pairing
 def valid_code(code) -> bool:
-    return isinstance(code, str) and len(code) == 6 and code.isdigit()
+    return isinstance(code, str) and len(code) == 6 and code.isascii() and code.isdigit()
 
 
 class PairingDesk:
@@ -161,6 +205,60 @@ class Backend:
     def synthesize(self, text: str):
         """Return (sample_rate, pcm16 bytes) or None when speech is not available."""
         return None
+
+
+def new_loop():
+    """On Windows the default (Proactor) loop closes a listening socket for good when one accept fails, for example
+    WinError 64 when a board loses Wi-Fi while it connects, and stops reading UDP after an error. This one goes on."""
+    if sys.platform == "win32":
+        return asyncio.SelectorEventLoop()
+    return asyncio.new_event_loop()
+
+
+async def in_thread(function, *args):
+    """Like loop.run_in_executor, but on a daemon thread: Python waits for executor threads when it exits, and a
+    request that nobody answers any more would keep a closed JazAI running for minutes."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def finish(result, error):
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def work():
+        result = error = None
+        try:
+            result = function(*args)
+        except Exception as problem:
+            error = problem
+        try:
+            loop.call_soon_threadsafe(finish, result, error)
+        except RuntimeError:                # the link was switched off in the meantime
+            pass
+
+    threading.Thread(target=work, name="companion-work", daemon=True).start()
+    return await future
+
+
+def _quietly(task):
+    """A device that leaves while we send to it is normal: look at the error so that it is not reported as forgotten."""
+    if not task.cancelled():
+        task.exception()
+
+
+def _limit_connections(server):
+    original = server.connection_made
+
+    def connection_made(handler, transport):
+        original(handler, transport)
+        if len(server.connections) > MAX_CONNECTIONS:
+            transport.abort()
+
+    server.connection_made = connection_made
 
 
 class RemoteGuard:
@@ -208,6 +306,8 @@ class CompanionServer:
         self.discovery_error = None
         self._discovery = None
         self._live = {}                    # connected, paired devices: connection -> its send function
+        self._sockets = set()              # every open connection, paired or not
+        self._serving = None
 
     # -- lifecycle
     def start(self, wait=5.0):
@@ -215,37 +315,57 @@ class CompanionServer:
             return True
         self._ready.clear()
         self.error = None
-        self._thread = threading.Thread(target=self._run, name="companion-server", daemon=True)
+        try:
+            from aiohttp import web  # noqa: F401  (the first import can take seconds: do it before the clock starts)
+        except ImportError as error:
+            self.error = str(error)
+            return False
+        self._loop = new_loop()
+        self._thread = threading.Thread(target=self._run, args=(self._loop,), name="companion-server", daemon=True)
         self._thread.start()
-        self._ready.wait(wait)
+        if not self._ready.wait(wait):
+            self.error = "it took too long to start"
+            self._ask_to_stop(self._loop)
         return self.error is None and self.bound is not None
+
+    def _ask_to_stop(self, loop):
+        closing = self._shutdown()
+        try:
+            asyncio.run_coroutine_threadsafe(closing, loop)
+        except RuntimeError:                # it has stopped already
+            closing.close()
 
     def stop(self):
         loop, thread = self._loop, self._thread
-        if loop and loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._shutdown(), loop)
-        if thread:
+        if thread and thread.is_alive():
+            self._ask_to_stop(loop)
             thread.join(5)
         self._thread = self._loop = None
         self.bound = None
         self.remote_bound = None
 
-    def _run(self):
-        loop = asyncio.new_event_loop()
-        self._loop = loop
+    def _run(self, loop):
         asyncio.set_event_loop(loop)
         try:
             # _serve runs inside the running loop, so "ready" is only reported once submit_code can reach it.
-            loop.create_task(self._serve())
+            self._serving = loop.create_task(self._serve())
             loop.run_forever()
         except Exception as error:
             self.error = str(error)
             self._ready.set()
         finally:
             try:
-                loop.close()
+                left = asyncio.all_tasks(loop)
+                for task in left:
+                    task.add_done_callback(_quietly)
+                    task.cancel()
+                if left:
+                    loop.run_until_complete(asyncio.wait(left, timeout=CLOSE_WAIT))
+                loop.run_until_complete(asyncio.sleep(0))       # lets the closed connections finish closing
             except Exception:
                 pass
+            finally:
+                loop.close()
 
     async def _serve(self):
         from aiohttp import web
@@ -256,9 +376,10 @@ class CompanionServer:
         app = web.Application()
         app.router.add_get("/ws", self._handle)
         app.router.add_get("/", self._info)
-        self._runner = web.AppRunner(app, access_log=None)
+        self._runner = web.AppRunner(app, access_log=None, shutdown_timeout=CLOSE_WAIT)
         try:
             await self._runner.setup()
+            _limit_connections(self._runner.server)
             host = "0.0.0.0" if self.settings.get("network") else "127.0.0.1"
             site = web.TCPSite(self._runner, host, self.port)
             await site.start()
@@ -276,24 +397,49 @@ class CompanionServer:
                 remote_app = web.Application()
                 remote_app.router.add_get("/ws", remote_handler)
                 remote_app.router.add_get("/", self._info)
-                self._remote_runner = web.AppRunner(remote_app, access_log=None)
+                self._remote_runner = web.AppRunner(remote_app, access_log=None, shutdown_timeout=CLOSE_WAIT)
                 await self._remote_runner.setup()
+                _limit_connections(self._remote_runner.server)
                 await web.TCPSite(self._remote_runner, "127.0.0.1", self.remote_port).start()
                 self.remote_bound = ("127.0.0.1", self.remote_port)
         except Exception as error:
             self.error = str(error)
-            self._loop.stop()
+            self.bound = None
+            await self._close_everything()          # give back the port that was taken before the other one failed
+            asyncio.get_running_loop().stop()
         self._ready.set()
 
     async def _shutdown(self):
+        if self._serving is not None:
+            await asyncio.wait([self._serving])
+        try:
+            await self._close_everything()
+        finally:
+            asyncio.get_running_loop().stop()
+
+    async def _close_everything(self):
         if self._discovery is not None:
             self._discovery.close()
             self._discovery = None
             self.discovery_bound = None
-        for runner in (self._remote_runner, self._runner):
-            if runner:
-                await runner.cleanup()
-        self._loop.stop()
+        runners = [runner for runner in (self._remote_runner, self._runner) if runner]
+        for runner in runners:                      # nobody new ...
+            for site in list(runner.sites):
+                await site.stop()
+        goodbyes = [asyncio.ensure_future(ws.close(code=1001)) for ws in list(self._sockets) if not ws.closed]
+        if goodbyes:                                # ... and tell the devices; one that is out of reach does not answer
+            _, late = await asyncio.wait(goodbyes, timeout=CLOSE_WAIT)
+            for task in goodbyes:
+                task.add_done_callback(_quietly)
+            for task in late:
+                task.cancel()
+        left = [handler.transport for runner in runners for handler in (runner.server.connections if runner.server else ())]
+        for runner in runners:
+            await runner.cleanup()
+        for transport in left:
+            if transport is not None:               # a device that does not read would keep its connection, and the port, open
+                transport.abort()
+        self._remote_runner = self._runner = None
 
     async def _info(self, request):
         from aiohttp import web
@@ -307,13 +453,25 @@ class CompanionServer:
     def _token_ok(self, token):
         if not isinstance(token, str) or not token:
             return False
-        digest = hash_token(token)
+        try:
+            digest = hash_token(token)
+        except UnicodeEncodeError:
+            return False
+        return self._known(digest)
+
+    def _known(self, digest):
         return any(secrets.compare_digest(info["hash"], digest) for info in self.settings["devices"].values())
 
     def _issue_token(self, name):
         token = secrets.token_urlsafe(32)
         self.settings["devices"][secrets.token_hex(4)] = {"name": name, "hash": hash_token(token)}
-        self._save(self.settings)
+        try:
+            if self._save is save_settings:         # only the devices are ours to change: the rest may be newer in the file
+                self._save(dict(load_settings(), devices=self.settings["devices"]))
+            else:
+                self._save(self.settings)
+        except OSError as error:                    # paired until JazAI restarts, better than a device that waits for ever
+            print("The new companion device could not be saved:", error)
         return token
 
     def submit_code(self, code, timeout=5.0):
@@ -324,7 +482,17 @@ class CompanionServer:
         loop = self._loop
         if loop is None or not loop.is_running():
             return {"status": "off"}
-        return asyncio.run_coroutine_threadsafe(self._submit(code), loop).result(timeout)
+        submitting = self._submit(code)
+        try:
+            answer = asyncio.run_coroutine_threadsafe(submitting, loop)
+        except RuntimeError:                        # the link stopped at this very moment
+            submitting.close()
+            return {"status": "off"}
+        try:
+            return answer.result(timeout)
+        except (concurrent.futures.TimeoutError, concurrent.futures.CancelledError):
+            answer.cancel()
+            return {"status": "off"}
 
     async def _submit(self, code):
         for entry in self._pending.values():
@@ -350,7 +518,7 @@ class CompanionServer:
 
     # -- one connection
     async def _handle(self, request, remote=False):
-        from aiohttp import web, WSMsgType
+        from aiohttp import web
         if request.headers.get("Origin") is not None:
             return web.Response(status=403, text="web pages are not allowed")
         if not remote and any(name in request.headers for name in PROXY_HEADERS):
@@ -359,8 +527,17 @@ class CompanionServer:
             return web.Response(status=403, text="remote connections are off")
         ws = web.WebSocketResponse(max_msg_size=MAX_AUDIO_BYTES + 1024, heartbeat=20)
         await ws.prepare(request)
-        loop = asyncio.get_running_loop()
-        state = {"audio": bytearray(), "listening": False, "task": None, "cancel": False}
+        self._sockets.add(ws)
+        try:
+            return await self._talk(ws, request, remote)
+        except ConnectionError:                     # the device left while we were sending to it
+            return ws
+        finally:
+            self._sockets.discard(ws)
+
+    async def _talk(self, ws, request, remote):
+        from aiohttp import WSMsgType
+        state = {"audio": bytearray(), "listening": False, "task": None, "cancel": False, "speaking": False}
 
         async def send(kind, **fields):
             if not ws.closed:
@@ -376,7 +553,7 @@ class CompanionServer:
         if first.type == WSMsgType.TEXT and len(first.data) <= MAX_TEXT_MESSAGE:
             try:
                 hello = json.loads(first.data)
-            except ValueError:
+            except (ValueError, RecursionError):
                 hello = None
         if not isinstance(hello, dict) or hello.get("type") != "hello":
             await send("error", message="Say hello first.")
@@ -385,7 +562,13 @@ class CompanionServer:
         state["paired"] = False
         pairing_task = None
 
+        def leave():
+            self._live.pop(ws, None)
+            if state.pop("counted", False):
+                self.connections = max(0, self.connections - 1)
+
         async def welcome(token=None):
+            state["hash"] = hash_token(token or hello["token"])
             state["paired"] = True
             state["counted"] = True
             self.connections += 1
@@ -393,8 +576,12 @@ class CompanionServer:
             fields = {"name": self.backend.assistant_name(), "protocol": 1, **clock_fields()}
             if token:
                 fields["token"] = token
-            await send("welcome", **fields)
-            await send("state", value="idle")
+            try:
+                await send("welcome", **fields)
+                await send("state", value="idle")
+            except BaseException:                   # it left before we could answer
+                leave()
+                raise
 
         async def refuse():
             await send("error", message="Not paired. Pair this device in JazAI Settings > Companion.")
@@ -436,37 +623,41 @@ class CompanionServer:
                     await welcome(self._issue_token(entry["name"]))
 
                 pairing_task = asyncio.ensure_future(wait_for_the_user())
+                pairing_task.add_done_callback(_quietly)
 
         async def speak(text):
-            await send("reply", text=text)
+            await send("reply", text=fit_frame(text))
             if state["cancel"]:
                 return
             await send("state", value="speaking")
             started = False
-            for piece in split_for_speech(text):
-                if state["cancel"]:
-                    break
-                audio = await loop.run_in_executor(None, self._safe_synth, piece)
-                if not audio or state["cancel"]:
-                    continue
-                rate, pcm = audio
-                if not started:
-                    await send("speak_start", rate=rate)
-                    started = True
-                for i in range(0, len(pcm), 8192):
-                    if state["cancel"] or ws.closed:
+            state["speaking"] = True
+            try:
+                for piece in split_for_speech(text):
+                    if state["cancel"]:
                         break
-                    await ws.send_bytes(pcm[i:i + 8192])
-            if started:
-                await send("speak_end")
+                    audio = await in_thread(self._safe_synth, piece)
+                    if not audio or state["cancel"]:
+                        continue
+                    rate, pcm = audio
+                    if not started:
+                        started = True
+                        await send("speak_start", rate=rate)
+                    for i in range(0, len(pcm), 8192):
+                        if state["cancel"] or ws.closed:
+                            break
+                        await ws.send_bytes(pcm[i:i + 8192])
+            finally:
+                state["speaking"] = False
+                if started:
+                    await send("speak_end")
 
         async def respond(text):
-            state["cancel"] = False
             text = (text or "").strip()[:MAX_SAY_CHARS]
             if not text:
                 await send("state", value="idle")
                 return
-            await send("transcript", text=text)
+            await send("transcript", text=fit_frame(text))
             command = companion_ui.parse(text, [self.backend.assistant_name()])
             if command:                          # "hey jaz open settings": the device's own screen, no AI involved
                 await send("ui", action=command["action"])
@@ -475,7 +666,7 @@ class CompanionServer:
                 return
             await send("state", value="thinking")
             try:
-                answer = await loop.run_in_executor(None, self.backend.ask, text)
+                answer = await in_thread(self.backend.ask, text)
             except Exception as error:
                 answer = "Sorry, something went wrong: %s" % error
             await speak(answer)
@@ -486,7 +677,7 @@ class CompanionServer:
         async def hear(pcm):
             await send("state", value="thinking")
             try:
-                text = await loop.run_in_executor(None, self.backend.transcribe, bytes(pcm))
+                text = await in_thread(self.backend.transcribe, bytes(pcm))
             except Exception as error:
                 await send("error", message="Could not hear that: %s" % error)
                 await send("state", value="idle")
@@ -498,9 +689,15 @@ class CompanionServer:
             await respond(text)
 
         def run(coro):
-            if state["task"] and not state["task"].done():
-                return False
+            old = state["task"]
+            if old and not old.done():
+                if not (state["cancel"] and state["speaking"]):
+                    coro.close()
+                    return False
+                old.cancel()                    # speech you interrupted: do not wait until its next sentence is made
+            state["cancel"] = False             # here and not later, or an interruption in the meantime would be forgotten
             state["task"] = asyncio.ensure_future(coro)
+            state["task"].add_done_callback(_quietly)
             return True
 
         try:
@@ -509,11 +706,16 @@ class CompanionServer:
                     if message.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                         break
                     continue
+                if not self._known(state["hash"]):          # "Forget all devices" was pressed
+                    leave()
+                    await refuse()
+                    break
                 if message.type == WSMsgType.BINARY:
                     if state["listening"]:
                         if len(state["audio"]) + len(message.data) > MAX_AUDIO_BYTES:
                             state["listening"] = False
                             await send("error", message="That was too long (30 seconds at most).")
+                            await send("state", value="idle")
                         else:
                             state["audio"].extend(message.data)
                 elif message.type == WSMsgType.TEXT:
@@ -521,7 +723,7 @@ class CompanionServer:
                         continue
                     try:
                         data = json.loads(message.data)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     kind = data.get("type") if isinstance(data, dict) else None
                     if kind == "listen_start":
@@ -538,6 +740,8 @@ class CompanionServer:
                                 await send("state", value="idle")
                             elif not run(hear(pcm)):
                                 await send("error", message="Still busy with the last request.")
+                        elif not state["task"] or state["task"].done():
+                            await send("state", value="idle")       # it was cut off: the device is "thinking" about nothing
                     elif kind == "say":
                         text = data.get("text")
                         if isinstance(text, str) and text.strip():
@@ -556,9 +760,7 @@ class CompanionServer:
                 if task and not task.done():
                     task.cancel()
             self._pending.pop(state.get("pending_key"), None)
-            self._live.pop(ws, None)
-            if state.get("counted"):
-                self.connections = max(0, self.connections - 1)
+            leave()
         return ws
 
     # -- messages the app pushes to every connected device
@@ -567,7 +769,12 @@ class CompanionServer:
         loop = self._loop
         if loop is None or not loop.is_running() or not self._live:
             return False
-        asyncio.run_coroutine_threadsafe(self._broadcast(kind, fields), loop)
+        sending = self._broadcast(kind, fields)
+        try:
+            asyncio.run_coroutine_threadsafe(sending, loop)
+        except RuntimeError:                        # the link stopped at this very moment
+            sending.close()
+            return False
         return True
 
     async def _broadcast(self, kind, fields):

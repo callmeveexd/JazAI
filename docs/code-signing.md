@@ -8,14 +8,14 @@ One person maintains JazAI ([callmeveexd](https://github.com/callmeveexd)) and h
 
 ## The release routine
 
-1. `py tools\make_release.py` (or `JazAI_Make_Release.ps1`): bump `VERSION`, build `JazAI-X.Y.Z.zip` and its checksum, publish the GitHub release with both files.
-2. `py tools\pin_release.py X.Y.Z`, then commit the lock file (the installer must point at the published zip).
-3. Add a `## [X.Y.Z]` section to `CHANGELOG.md` (what changed, in plain words) and commit it. `py tools\release_notes.py X.Y.Z` prints it for the release page.
+1. Bump `VERSION`, add a `## [X.Y.Z]` section to `CHANGELOG.md` (what changed, in plain words) and commit both. `py tools\release_notes.py X.Y.Z` prints the section for the release page.
+2. `py tools\make_release.py` builds `JazAI-X.Y.Z.zip` and its checksum. Publish the GitHub release with both files, and do not build them again: a second zip has another checksum.
+3. `py tools\pin_release.py X.Y.Z`, then commit and push the lock file (the installer must point at the published zip).
 4. On GitHub: **Actions > Build installer > Run workflow**, type the version. Tick *attach_to_release* to have the finished exe and checksum added to the release; otherwise download them from the run's artifacts.
 
 The workflow ([.github/workflows/build-installer.yml](../.github/workflows/build-installer.yml)) runs on GitHub's own Windows machines and: checks the version and the pin, runs the installer tests, downloads the pinned Python installers and the release zip (each checked against its SHA-256 in `setup/components.lock.json`), builds the trimmed CPU-only Ollama package from the official download (checked against its pinned checksum), builds the exe with PyInstaller, and writes its checksum. The exe carries the product name `JazAI` and the release version in its file properties (`tools/make_version_info.py`).
 
-You can still build on your own computer with `tools\build_installer.ps1`; that build is never signed.
+You can still build on your own computer with `tools\build_installer.ps1`; that build is never signed. It works in `%LOCALAPPDATA%\JazAI-InstallerBuild`, copies the finished exe to `..\JazAI-Releases`, and downloads any part that is missing there or that OneDrive keeps only in the cloud.
 
 ## Turning signing on (after SignPath approves the project)
 

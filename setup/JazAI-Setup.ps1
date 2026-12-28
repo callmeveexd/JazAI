@@ -28,21 +28,21 @@ if (-not $python) {
   if ($DryRun) { Write-Host "[dry run] would download and install Python $($entry.version)"; $python = "python" }
   else {
     if (-not $Yes) { if ((Read-Host "Download and install Python $($entry.version) for your user account? [Y/n]") -match '^(n|no)$') { return } }
-    $file = $null
+    $installer = $null
     $found = $null
     if ($OfflineDir -and (Test-Path $OfflineDir)) { $found = Get-ChildItem $OfflineDir -Recurse -Filter $entry.file -File -ErrorAction SilentlyContinue | Select-Object -First 1 }
     if (-not $found -and (Test-Path (Join-Path $here $entry.file))) { $found = Get-Item (Join-Path $here $entry.file) }   # carried inside the setup program
-    if ($found) { $file = $found.FullName }
+    if ($found) { $installer = $found.FullName }
     else {
-      $file = Join-Path $env:TEMP $entry.file
+      $installer = Join-Path $env:TEMP $entry.file
       Write-Host "Downloading $($entry.url) ..."
-      Invoke-WebRequest -Uri $entry.url -OutFile $file -UseBasicParsing
+      Invoke-WebRequest -Uri $entry.url -OutFile $installer -UseBasicParsing
     }
-    $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-    if ($actual -ne $entry.sha256.ToLower()) { Write-Host "The Python installer does not match its pinned checksum. Stopping." -ForegroundColor Red; return }
-    Start-Process $file -ArgumentList "/quiet","InstallAllUsers=0","PrependPath=1","Include_test=0" -Wait
+    $actual = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $entry.sha256.ToLower()) { Write-Host "The Python installer does not match its pinned checksum. Stopping." -ForegroundColor Red; exit 1 }
+    Start-Process $installer -ArgumentList "/quiet","InstallAllUsers=0","PrependPath=1","Include_test=0" -Wait
     $python = Find-Python
-    if (-not $python) { Write-Host "Python was installed but could not be found. Close this window, open a new PowerShell and run this again." -ForegroundColor Yellow; return }
+    if (-not $python) { Write-Host "Python was installed but could not be found. Close this window, open a new PowerShell and run this again." -ForegroundColor Yellow; exit 1 }
   }
 }
 

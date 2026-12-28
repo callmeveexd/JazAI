@@ -10,7 +10,9 @@ Catalog search retrieves metadata only. No archive is downloaded automatically.
 The user selects an archive and imports a local `.zim` file.
 
 For ZIM import, install the optional dependency:
-`py -m pip install -r requirements-knowledge-library.txt`
+`py -m pip install -r requirements-knowledge-library.txt` (from source), or for the installed copy, in PowerShell:
+`& "$env:LOCALAPPDATA\Programs\JazAI\venv\Scripts\python.exe" -m pip install -r "$env:LOCALAPPDATA\Programs\JazAI\app\requirements-knowledge-library.txt"`.
+A Repair that rebuilds the Python environment removes it again.
 
 The separate helper `src/app/core/zim_helper.py` uses python-libzim, licensed
 GPL-3.0-or-later. See `src/app/core/ZIM_HELPER_LICENSE.txt`. Do not call the helper

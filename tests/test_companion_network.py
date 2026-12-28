@@ -94,6 +94,20 @@ class Net(unittest.TestCase):
         self.assertFalse(net.tailscale_status(run=timeout, exe="tailscale")["running"])
         self.assertFalse(net.tailscale_status(exe=None)["installed"])
 
+    def test_tailscale_names_outside_the_windows_code_page(self):
+        # On Windows the default is cp1252, where byte 0x9D (in a curly quote) cannot be decoded; subprocess then fails with IndexError
+        code = "import sys; sys.stdout.buffer.write('{\"BackendState\": \"Running\", \"Peer\": \"Vee\u201d\"}'.encode('utf-8'))"
+
+        def run(cmd, **k):
+            k.pop("creationflags", None)
+            if k.pop("text", False):
+                k.setdefault("encoding", "cp1252")
+            try:
+                return subprocess.run([sys.executable, "-c", code], **k)
+            except UnicodeDecodeError:
+                raise IndexError("list index out of range")
+        self.assertTrue(net.tailscale_status(run=run, exe="tailscale", timeout=30)["running"])
+
     def test_the_only_program_it_runs_is_a_local_status_query(self):
         seen = []
         net.tailscale_status(run=lambda cmd, **k: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr=""), exe="/x/tailscale")

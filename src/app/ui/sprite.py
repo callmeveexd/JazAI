@@ -42,7 +42,7 @@ def load_settings():
     if data["header_view"] not in ("ring", "orb"):
         data["header_view"] = "ring"
     for key in ("x", "y"):
-        if not isinstance(data[key], int):
+        if not isinstance(data[key], int) or abs(data[key]) > 100000:
             data[key] = None
     data["on_top"] = bool(data["on_top"])
     data["open"] = bool(data["open"])
@@ -259,9 +259,9 @@ class QuickChat(QWidget):
 
     def place_near(self, orb):
         self.adjustSize()
-        screen = QApplication.primaryScreen()
-        area = screen.availableGeometry() if screen else None
         g = orb.frameGeometry()
+        screen = QApplication.screenAt(g.center()) or QApplication.primaryScreen()      # the monitor the orb is on
+        area = screen.availableGeometry() if screen else None
         x = g.center().x() - self.width() // 2
         y = g.top() - self.height() - 6
         if area:
@@ -322,7 +322,8 @@ class SpriteWindow(_Animated):
         x, y = self.config["x"], self.config["y"]
         screen = QApplication.primaryScreen()
         area = screen.availableGeometry() if screen else None
-        if x is None or y is None or (area and not area.adjusted(-40, -40, 40, 40).contains(x, y)):
+        areas = [s.availableGeometry() for s in QApplication.screens()]         # it may have been left on another monitor
+        if x is None or y is None or (areas and not any(a.adjusted(-40, -40, 40, 40).contains(x, y) for a in areas)):
             if area:
                 x = area.right() - self.width() - 24
                 y = area.bottom() - self.height() - 24

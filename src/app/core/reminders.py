@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from app.core import safe_files
+
 MAX_TEXT = 200
 MAX_PENDING = 100
 MAX_AHEAD = timedelta(days=366)
@@ -61,8 +63,9 @@ def _iso(value: datetime) -> str:
 
 def _from_iso(text):
     try:
-        return datetime.fromisoformat(text)
-    except (TypeError, ValueError):
+        value = datetime.fromisoformat(text)
+        return value.astimezone().replace(tzinfo=None) if value.tzinfo else value
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 
@@ -71,9 +74,13 @@ class ReminderStore:
         self.path = Path(path) if path else reminders_file()
 
     def _load(self):
+        """Raises OSError when the file is there but cannot be read, so that nothing is saved over it."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+            data = json.loads(safe_files.read_text(self.path))
+        except FileNotFoundError:
+            return []
+        except ValueError:
+            safe_files.keep_damaged(self.path)
             return []
         items = []
         for entry in data if isinstance(data, list) else []:
@@ -88,10 +95,7 @@ class ReminderStore:
         return items
 
     def _save(self, items):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(items, indent=2), encoding="utf-8")
-        temporary.replace(self.path)
+        safe_files.save_text(self.path, json.dumps(items, indent=2))
 
     def pending(self):
         return sorted(self._load(), key=lambda r: (r["due"], r["id"]))
@@ -157,7 +161,8 @@ def _relative_seconds(phrase: str):
         unit_seconds = UNIT_SECONDS[unit.lower().rstrip("s")]
         total += value * unit_seconds + (0.5 * unit_seconds if half else 0)
         found = True
-    return int(total) if found else None
+    # Absurd amounts ("in 99999999999 weeks") are cut to ten years, which is still refused as too far ahead.
+    return int(min(total, 10 * 366 * 86400)) if found else None
 
 
 def _weekday_date(now: datetime, word: str, qualifier: str):

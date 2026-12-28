@@ -8,6 +8,6 @@ Settings > Personality lets you change how the assistant sounds. It only adds a 
 
 When **Speak replies out loud** is on, replies are also asked to be short, plain sentences with no lists or markdown so they sound natural.
 
-The voice is the stock Kokoro voice (Emma). JazAI does not copy or imitate any real person's voice or any film character, and uses no film branding.
+The voice is a stock Kokoro voice (Emma, unless you choose another in Settings > Voice). JazAI does not copy or imitate any real person's voice or any film character, and uses no film branding.
 
 Settings are stored in `%LOCALAPPDATA%\JazAI\config\persona.json`. Names and addresses are limited to letters, numbers, spaces, apostrophes and hyphens (24 characters) so nothing can be slipped into the instructions.

@@ -4,7 +4,7 @@
 // Protocol: docs/companion.md in the JazAI repository.
 //
 // Setup is on the board: on first start it opens its own Wi-Fi "JazAI-Setup-xxxx" and a page at
-// 192.168.4.1 where you enter your Wi-Fi and your PC's address. Hold BOOT while powering on to reset.
+// 192.168.4.1 where you enter your Wi-Fi and your PC's address. Hold BOOT when "JazAI" appears after power-on to reset.
 // Press BOOT to start talking, press it again to stop (it also stops by itself when you go quiet).
 // Touch the small gear at the bottom (or hold BOOT for two seconds, or say "hey jaz open settings") for the settings page.
 // Swipe left or right for another home screen: Face, Clock, Status or Words.
@@ -16,6 +16,7 @@
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <sys/time.h>
+#include <lwip/sockets.h>
 #include "ESP_I2S.h"
 #include "esp_check.h"
 #include "esp_random.h"
@@ -100,6 +101,7 @@ bool screenOff = false;
 char errorText[64] = "";
 uint32_t errorUntil = 0;
 uint32_t lastTry = 0, lastPing = 0, helloAt = 0, lastActivity = 0;
+uint32_t heardAt = 0;         // when the PC last sent anything
 bool dimmed = false;
 bool everPaired = false;      // paired at least once since power-up: if the PC then goes away, show the offline face
 uint32_t reminderUntil = 0, reminderAt = 0, happyUntil = 0;
@@ -216,7 +218,7 @@ void audioInit() {
   bool a = codecInit();
   bool b = micInit();
   Serial.printf("speaker codec %s, microphone codec %s\n", a ? "ok" : "FAILED", b ? "ok" : "FAILED");
-  audioOk = a || b;
+  audioOk = (a || b) && soundInit();
 }
 
 // ---- playback: mono 16-bit at any rate from the PC -> stereo 16 kHz
@@ -224,9 +226,48 @@ static double rsFrac = 0;
 static int16_t rsPrev = 0;
 static uint8_t oddByte = 0;
 static bool haveOdd = false;
-static int16_t outBuf[2 * 9500];
+static int16_t outBuf[9500];
 
-void resetPlayback() { rsFrac = 0; rsPrev = 0; haveOdd = false; }
+// Speech waits in a small buffer and a task of its own feeds the speaker from it, so drawing a picture never leaves a
+// gap in the sound and the sound never stops the screen or the buttons.
+#define SOUND_BYTES 24000                  // three quarters of a second
+#define SOUND_PIECE 16400                  // the largest piece playChunk() can add (8192 bytes at 8 kHz)
+static StreamBufferHandle_t soundBuf = nullptr;
+static volatile bool soundCut = false;     // throw away what is waiting
+static volatile float soundLevel = 0;      // how loud the piece now playing is
+
+static void soundTask(void *) {
+  static int16_t mono[160], both[320];     // 10 ms
+  for (;;) {
+    size_t n = xStreamBufferReceive(soundBuf, mono, sizeof(mono), pdMS_TO_TICKS(50)) / 2;
+    if (soundCut) { if (xStreamBufferIsEmpty(soundBuf)) soundCut = false; continue; }
+    if (!n) continue;
+    float sum = 0;
+    for (size_t i = 0; i < n; i++) { both[2 * i] = both[2 * i + 1] = mono[i]; sum += abs(mono[i]); }
+    soundLevel = max((float)soundLevel, min(1.0f, sum / n / 5000.0f));
+    if (i2s.write((uint8_t *)both, n * 4) != n * 4) delay(1);
+  }
+}
+
+static bool soundInit() {
+  static StaticStreamBuffer_t box;
+  uint8_t *mem = (uint8_t *)ps_malloc(SOUND_BYTES + 1);
+  if (!mem) mem = (uint8_t *)malloc(SOUND_BYTES + 1);
+  if (!mem) return false;
+  soundBuf = xStreamBufferCreateStatic(SOUND_BYTES + 1, 1, mem, &box);
+  return soundBuf && xTaskCreatePinnedToCore(soundTask, "sound", 4096, nullptr, 5, nullptr, 1) == pdPASS;
+}
+
+static bool soundWaiting() { return soundBuf && !xStreamBufferIsEmpty(soundBuf); }
+static bool soundRoom() { return !playing || !soundBuf || xStreamBufferSpacesAvailable(soundBuf) >= SOUND_PIECE; }
+static void soundStop() { if (soundWaiting()) soundCut = true; }
+static void soundAdd(const int16_t *mono, size_t samples) { if (soundBuf) xStreamBufferSend(soundBuf, mono, samples * 2, pdMS_TO_TICKS(200)); }
+
+void resetPlayback() {
+  rsFrac = 0; rsPrev = 0; haveOdd = false;
+  soundStop();
+  for (uint32_t t0 = millis(); soundCut && millis() - t0 < 200; ) delay(1);
+}
 
 void playChunk(const uint8_t *data, size_t len, int rate) {
   if (!audioOk || rate < 8000 || rate > 48000) return;
@@ -238,23 +279,17 @@ void playChunk(const uint8_t *data, size_t len, int rate) {
   if (i < len) { oddByte = data[i]; haveOdd = true; }
   const double step = rate / 16000.0;
   size_t o = 0;
-  float sum = 0;
   for (size_t k = 0; k < n; k++) {
     int16_t cur = in[k];
     while (rsFrac < 1.0 && o < 9400) {
       int16_t s = (int16_t)(rsPrev + (cur - rsPrev) * rsFrac);
-      outBuf[2 * o] = s; outBuf[2 * o + 1] = s;
-      sum += abs(s);
-      o++;
+      outBuf[o++] = s;
       rsFrac += step;
     }
     rsFrac -= 1.0;
     rsPrev = cur;
   }
-  if (o) {
-    level = max(level, min(1.0f, (sum / o) / 5000.0f));
-    i2s.write((uint8_t *)outBuf, o * 4);
-  }
+  soundAdd(outBuf, o);
 }
 
 void playSilence(int ms);
@@ -269,14 +304,15 @@ void ampStart() {
 
 void ampTick(uint32_t now) {
   static uint32_t busyAt = 0;
-  if (playing) busyAt = now;
+  if (soundLevel > level) level = soundLevel;
+  soundLevel = 0;
+  if (playing || soundWaiting()) busyAt = now;
   else if (ampOn && now - busyAt > 300) { digitalWrite(PA_PIN, LOW); ampOn = false; }
 }
 
 void playSilence(int ms) {
-  static int16_t z[640];
-  memset(z, 0, sizeof(z));
-  for (int t = 0; t < ms; t += 20) i2s.write((uint8_t *)z, sizeof(z));
+  static const int16_t z[320] = {0};
+  for (int t = 0; t < ms; t += 20) soundAdd(z, 320);
 }
 
 // ------------------------------------------------------------------ websocket (small client, no Origin header)
@@ -303,6 +339,7 @@ void noteGood();
 void openSettings();
 void closeSettings();
 extern bool settingsOpen;        // netsetup.h
+extern int hostFails;            // devserial.h
 
 // Connect to the PC at the address in network p and finish the WebSocket handshake.
 bool wsConnectTo(const NetProfile &p) {
@@ -312,11 +349,11 @@ bool wsConnectTo(const NetProfile &p) {
     if (!ensureTime()) { showError("Clock not set"); return false; }     // the certificate check needs the date
     netp = &tlsNet;
     tlsNet.setCACert(TLS_ROOTS);
-    tlsNet.setTimeout(8);
-    if (!tlsNet.connect(p.host, p.port)) return false;
+    tlsNet.setHandshakeTimeout(10);                                       // seconds; without these two a bad connection could hold the board for minutes
+    if (!tlsNet.connect(p.host, p.port, 8000)) return false;
   } else {
     netp = &plainNet;
-    if (!plainNet.connect(p.host, p.port, 4000)) return false;
+    if (!plainNet.connect(p.host, p.port, hostFails < 2 ? 4000 : 1500)) return false;      // nothing else runs while it waits: wait less when the PC seems to be off
     plainNet.setNoDelay(true);
   }
   uint8_t rnd[16], key[32];
@@ -332,13 +369,27 @@ bool wsConnectTo(const NetProfile &p) {
                "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", p.host, p.port, key);
   String head;
   uint32_t t0 = millis();
-  while (millis() - t0 < 5000 && !head.endsWith("\r\n\r\n")) {
+  while (millis() - t0 < 5000 && head.length() < 2048 && !head.endsWith("\r\n\r\n")) {
     if (net.available()) head += (char)net.read();
     else if (!net.connected()) break;
     else delay(1);
   }
   if (!head.startsWith("HTTP/1.1 101")) { net.stop(); return false; }
   return true;
+}
+
+void wsDrop();
+
+// True when the connection takes more data now. When the PC has gone without a goodbye the send buffer stays full, and
+// writing anyway would stop the whole board for ten seconds at a time.
+static bool netCanSend(uint32_t waitMs) {
+  int fd = netp == &tlsNet ? tlsNet.fd() : plainNet.fd();
+  if (fd < 0) return false;
+  fd_set set;
+  FD_ZERO(&set);
+  FD_SET(fd, &set);
+  struct timeval tv = {(time_t)(waitMs / 1000), (suseconds_t)(waitMs % 1000 * 1000)};
+  return select(fd + 1, nullptr, &set, nullptr, &tv) > 0;
 }
 
 bool wsSend(uint8_t opcode, const uint8_t *data, size_t len) {
@@ -352,7 +403,9 @@ bool wsSend(uint8_t opcode, const uint8_t *data, size_t len) {
   esp_fill_random(mask, 4);
   memcpy(frame + n, mask, 4); n += 4;
   for (size_t i = 0; i < len; i++) frame[n + i] = data[i] ^ mask[i & 3];
-  return net.write(frame, n + len) == n + len;
+  if (netCanSend(3000) && net.write(frame, n + len) == n + len) return true;
+  wsDrop();                                                                // half a message cannot be taken back: start again
+  return false;
 }
 
 void wsText(const char *s) { wsSend(1, (const uint8_t *)s, strlen(s)); }
@@ -421,7 +474,7 @@ void setIdle(int i) {
 
 // Nothing is going on, so the idle screen may come. Also when the PC is away or was never reached, or the battery would run down.
 static bool mayRest(uint32_t now) {
-  return mode == MODE_RUN && (paired || !pairingShown) && !settingsOpen && !listening && !playing && face == FACE_IDLE
+  return mode == MODE_RUN && (paired || !pairingShown) && !settingsOpen && !listening && !playing && !soundWaiting() && face == FACE_IDLE
          && !active(reminderUntil, now) && !active(happyUntil, now);
 }
 
@@ -487,15 +540,24 @@ void onText(const uint8_t *payload, size_t len) {
 static uint8_t rxBuf[9000];
 static int speakRate = 24000;
 
+// Reads what the PC sent, but never for long: while JazAI speaks there is always more to read, and the screen and the
+// buttons must keep working. Speech is only fetched when there is room for it.
 void wsPoll() {
-  while (net.connected() && net.available() >= 2) {
+  uint32_t began = millis();
+  while (millis() - began < 60 && soundRoom() && net.connected() && net.available() > 0) {      // not "two bytes": a secure connection can hand out the first one alone and says nothing about the second
     uint8_t h[2];
     if (!readExact(h, 2, 1000)) { wsDrop(); return; }
+    heardAt = millis();
     uint8_t op = h[0] & 0x0F;
     uint64_t len = h[1] & 0x7F;
     if (len == 126) { uint8_t e[2]; if (!readExact(e, 2, 1000)) { wsDrop(); return; } len = (e[0] << 8) | e[1]; }
-    else if (len == 127) { uint8_t e[8]; if (!readExact(e, 8, 1000)) { wsDrop(); return; } len = ((uint64_t)e[4] << 24) | (e[5] << 16) | (e[6] << 8) | e[7]; }
-    if (len > sizeof(rxBuf)) { wsDrop(); return; }
+    else if (len == 127) { uint8_t e[8]; if (!readExact(e, 8, 1000)) { wsDrop(); return; } len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | e[i]; }
+    if (len > 1000000) { wsDrop(); return; }
+    if (len > sizeof(rxBuf)) {                     // a very long answer: its text does not fit, but the connection and the voice go on
+      for (size_t left = len; left; ) { size_t n = min(left, sizeof(rxBuf)); if (!readExact(rxBuf, n, 3000)) { wsDrop(); return; } left -= n; }
+      if (op == 1) caption[0] = replyText[0] = 0;
+      continue;
+    }
     if (len && !readExact(rxBuf, len, 3000)) { wsDrop(); return; }
     if (op == 1) {
       // speak_start carries the sample rate; read it before the audio arrives
@@ -517,6 +579,7 @@ void startListening() {
   if (!paired || !audioOk) return;
   wakeScreen();
   playing = false;
+  soundStop();
   listening = true; speechSeen = false; quietSince = 0; listenStart = millis();
   face = FACE_LISTENING;
   wsText("{\"type\":\"listen_start\"}");
@@ -584,7 +647,7 @@ static void liveFace(uint32_t now) {
   if (active(happyUntil, now) && face == FACE_IDLE) look = LOOK_HAPPY;
   else if (face == FACE_LISTENING) look = LOOK_LISTENING;
   else if (face == FACE_THINKING) look = LOOK_THINKING;
-  else if (face == FACE_SPEAKING) look = LOOK_SPEAKING;
+  else if (face == FACE_SPEAKING || (face == FACE_IDLE && soundWaiting())) look = LOOK_SPEAKING;       // the last words are still to come
   else if (wokeAt && now - wokeAt < 800) look = LOOK_WAKE;
   else if (mayRest(now) && quietFor(now) > plan.idleAfter - DROWSY_MS) drowsy = clamp01((quietFor(now) - (plan.idleAfter - DROWSY_MS)) / (float)DROWSY_MS);
   showFaceNow(look, animTime(now), level, drowsy);
@@ -623,7 +686,7 @@ static void fillHome(HomeView &v, uint32_t now) {
   v.hasSlot = HAS_SD; v.cardIn = sdInfo.present; v.cardFreeMb = sdInfo.freeMb;
   v.heard = heardText; v.reply = replyText;
   v.note = ""; v.noteColor = C_DIM;
-  if (errorUntil > now) { v.note = errorText; v.noteColor = C_ERROR; }
+  if (active(errorUntil, now)) { v.note = errorText; v.noteColor = C_ERROR; }
   else if (face == FACE_LISTENING) { v.note = "Listening"; v.noteColor = C_LISTEN; }
   else if (face == FACE_THINKING) { v.note = "Thinking"; v.noteColor = C_THINK; }
   else if (face == FACE_SPEAKING) { v.note = "Speaking"; v.noteColor = C_SPEAK; }
@@ -657,7 +720,7 @@ void drawFace(uint32_t now) {
   if (active(happyUntil, now) && face == FACE_IDLE) { center("Glad to help", 372, 2, C_DIM); return; }
 
   // caption or status
-  if (errorUntil > now) center(errorText, 372, 2, C_ERROR);
+  if (active(errorUntil, now)) center(errorText, 372, 2, C_ERROR);
   else if (!paired) center(status, 372, 2, C_DIM);
   else if (caption[0]) captionLines(caption, 360, 380, C_DIM);
 }
@@ -713,7 +776,7 @@ void drawFrame() {
     for (int i = 0; i < 3; i++) gfx->fillCircle(CX - 30 + i * 30, 215, 5 + (int)(4 * (1 + sinf(t * 4 - i))), C_IDLE);
     center("JazAI", 130, 4, C_WHITE);
     center(status, 270, 2, C_DIM);
-    if (errorUntil > now) center(errorText, 310, 2, C_ERROR);
+    if (active(errorUntil, now)) center(errorText, 310, 2, C_ERROR);
   } else drawFace(now);
   pen.reset();
   drawGearIfAny(now);
@@ -748,17 +811,21 @@ void netTick() {
   if (!wsUp) {
     setStatus("Looking for JazAI");
     if (now - lastTry < plan.retryGap && lastTry != 0) return;
+    // Trying holds everything up for a moment, so not while the screen is still waking or somebody is using the board.
+    if (panelWakingAt || !lastButton || gesture.down || (settingsOpen && (int32_t)(now - pageTouchedAt) < 4000)) return;
     lastTry = now;
     NetProfile target = nets[curNet];                 // a copy: an address found on the network is used but not saved over the setting
     if (!resolveTarget(target, now)) { setStatus("Looking for JazAI here"); return; }
-    if (wsConnectTo(target)) { wsUp = true; paired = false; netFailSince = 0; hostFails = 0; sendHello(); helloAt = now; lastPing = now; setStatus("Connected"); }
+    if (wsConnectTo(target)) { wsUp = true; paired = false; netFailSince = 0; hostFails = 0; heardAt = millis(); setStatus("Connected"); sendHello(); helloAt = now; lastPing = now; }
     else { hostFails++; showError("Cannot reach the PC"); noteReachFail(now); }
     return;
   }
   wsPoll();
   if (!net.connected() && wsUp) { wsDrop(); return; }
+  if ((int32_t)(now - heardAt) > LINK_DEAD_MS) { wsDrop(); return; }     // the PC went to sleep or lost its network: nothing comes, not even an answer to our pings
   if (!paired && !pairingShown && now - helloAt > 12000) { wsDrop(); return; }
-  if (now - lastPing > 15000) { lastPing = now; wsText("{\"type\":\"ping\"}"); }
+  // Not before the pairing: JazAI does not answer then, and hearing from us it would not send its own signs of life either.
+  if (paired && now - lastPing > 15000) { lastPing = now; wsText("{\"type\":\"ping\"}"); }
 }
 
 void buttonTick() {
@@ -808,10 +875,13 @@ void pwrButtonTick(uint32_t now) {
 }
 
 void setup() {
+#if ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(5);              // a program that holds the port open but stops reading must not hold the board up
+#endif
   Serial.begin(115200);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   Wire.begin(IIC_SDA, IIC_SCL);
-  if (!canvas->begin()) Serial.println("display failed to start");
+  if (!canvas->begin()) for (;;) { Serial.println("display failed to start (no PSRAM? is this the right board?)"); delay(5000); }    // drawing without it, or starting the display a second time, would crash and restart for ever
   prefs.begin("jazai", false);
   brightPercent = constrain(prefs.getInt("bright", BRIGHTNESS_DEFAULT), 10, 100);
   saverKind = constrain(prefs.getInt("saver", SAVER_DEFAULT), 0, SAVER_COUNT - 1);
@@ -821,7 +891,10 @@ void setup() {
   center("JazAI", 200, 4, C_WHITE);
   canvas->flush();
 
-  bool reset = (digitalRead(BUTTON_PIN) == LOW);
+  // BOOT held while the power comes on puts the chip in its flashing mode, before this program starts. So it is looked at
+  // for a moment after the name appears.
+  bool reset = false;
+  for (uint32_t t0 = millis(); !reset && millis() - t0 < 1200; delay(20)) reset = (digitalRead(BUTTON_PIN) == LOW);
   if (reset) {
     center("Hold BOOT to reset...", 280, 2, C_DIM); canvas->flush();
     uint32_t t0 = millis();
@@ -852,7 +925,7 @@ void setup() {
 // Works out what may be saved right now and does it. Cheap: it only acts when something changes.
 void saverTick(uint32_t now) {
   saving = savingNow(saverKind, power);
-  bool busy = listening || playing || face != FACE_IDLE || settingsOpen || gesture.down || pairingShown || active(reminderUntil, now) || active(happyUntil, now);
+  bool busy = listening || playing || soundWaiting() || face != FACE_IDLE || settingsOpen || gesture.down || pairingShown || active(reminderUntil, now) || active(happyUntil, now);
   Doing doing = busy ? DOING_WORK : screenOff ? DOING_DARK : dimmed ? DOING_IDLE_SCREEN : DOING_NOTHING;
   plan = planFor(saving, onBattery(power), doing, idleKind == IDLE_CLOCK);
   static int mhz = 0;
@@ -862,12 +935,16 @@ void saverTick(uint32_t now) {
   ampTick(now);
 }
 
+// A time that has passed is forgotten. Kept, it would look like the future again 25 days later.
+static void expire(uint32_t &until, uint32_t now) { if (until && !active(until, now)) until = 0; }
+
 void loop() {
   buttonTick();
+  expire(errorUntil, millis()); expire(reminderUntil, millis()); expire(happyUntil, millis());
   powerTick(millis());
   pwrButtonTick(millis());
   devSerialTick(millis());         // USB commands from the DevTool (also while the setup page is showing)
-  if (mode == MODE_PORTAL) { web.handleClient(); drawFrame(); delay(2); return; }
+  if (mode == MODE_PORTAL) { web.handleClient(); portalTick(millis()); ampTick(millis()); drawFrame(); delay(2); return; }
   settingsTick(millis());
   saverTick(millis());
   netTick();

@@ -133,6 +133,11 @@ class CompanionLink(QObject):
     def send_audio(self, data: bytes):
         self._post(lambda ws: ws.send_bytes(data))
 
+    def wait(self, seconds):
+        """A thread that still sends signals while Python shuts down can crash it."""
+        if self._thread is not None:
+            self._thread.join(seconds)
+
     def close(self):
         loop, ws = self._loop, self._ws
         if loop is not None and ws is not None:
@@ -265,9 +270,13 @@ class Mic:
 
     def start(self):
         self.io = self.source.start()
+        if self.io is None:
+            raise RuntimeError("Windows did not let JazAI use the microphone.")
         self.io.readyRead.connect(self._read)
 
     def _read(self):
+        if self.io is None:                 # stopped while this was on its way
+            return
         data = bytes(self.io.readAll())
         if data:
             self.on_data(data)
@@ -278,9 +287,15 @@ class Mic:
 
 
 class Speaker:
+    """JazAI sends a sentence faster than it plays, so what the sound card has no room for yet waits here."""
+
     def __init__(self):
         self.sink = None
         self.io = None
+        self.waiting = bytearray()
+        self.timer = QTimer()
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self._pump)
 
     def start(self, rate):
         from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
@@ -298,9 +313,25 @@ class Speaker:
 
     def write(self, data):
         if self.io is not None:
-            self.io.write(data)
+            self.waiting += data
+            self._pump()
+
+    def _pump(self):
+        if self.io is not None and self.waiting:
+            room = min(len(self.waiting), self.sink.bytesFree()) & ~1       # whole samples only
+            if room > 0:
+                taken = self.io.write(bytes(self.waiting[:room]))
+                if taken > 0:
+                    del self.waiting[:taken]
+        if self.io is not None and self.waiting:
+            if not self.timer.isActive():
+                self.timer.start()
+        else:
+            self.timer.stop()
 
     def stop(self):
+        self.waiting.clear()
+        self.timer.stop()
         if self.sink is not None:
             self.sink.stop()
         self.sink = self.io = None
@@ -417,7 +448,11 @@ class SimulatorWindow(QWidget):
             self.status.setText("No microphone: %s (type instead)" % error)
             return
         self.link.send({"type": "listen_start"})
-        self.mic.start()
+        try:
+            self.mic.start()
+        except Exception as error:
+            self.link.send({"type": "stop"})
+            self.status.setText("No microphone: %s (type instead)" % error)
 
     def end_talk(self):
         if self.mic is not None and self.mic.io is not None:
@@ -433,6 +468,7 @@ class SimulatorWindow(QWidget):
 
     def closeEvent(self, event):
         self.link.close()
+        self.link.wait(2)
         self.speaker.stop()
         super().closeEvent(event)
 

@@ -24,6 +24,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.core import apply_update
+
 REPO = "callmeveexd/JazAI"
 API_LATEST = "https://api.github.com/repos/%s/releases/latest" % REPO
 ASSET_PREFIX = "https://github.com/%s/releases/download/" % REPO
@@ -126,7 +128,9 @@ def check_latest(current: str | None = None, force: bool = False, get_json=_get_
     """Returns (Release or None, message). Honors the once-a-day limit unless forced."""
     current = current or current_version()
     state = _load_state()
-    if not force and now() - float(state.get("last_check", 0) or 0) < CHECK_EVERY:
+    last = state.get("last_check")
+    last = last if isinstance(last, (int, float)) else 0
+    if not force and 0 <= now() - last < CHECK_EVERY:       # a time in the future means the clock was wrong then
         cached = release_from_json(state.get("latest") or {}, current)
         return cached, ""
     try:
@@ -212,6 +216,13 @@ def stage_update(release: Release, root: Path | None = None, opener=None, progre
         return staging
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def refresh_setup_tools(root: Path | None = None) -> None:
+    """An update made by JazAI 0.1.11 or older leaves the old JazAI Setup in the Start menu, which can put an older version back."""
+    root = root or app_root()
+    if installed_layout(root):
+        apply_update.refresh_setup_tools(install_root(root))
 
 
 def previous_available(root: Path | None = None) -> bool:

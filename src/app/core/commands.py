@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from app.core import safe_files
+
 MAX_TIMER_SECONDS = 24 * 3600
 
 DEFAULT_TARGETS = {
@@ -103,11 +105,7 @@ def load_approved() -> set:
 
 
 def save_approved(items) -> None:
-    path = approvals_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(sorted(items), indent=4), encoding="utf-8")
-    temporary.replace(path)
+    safe_files.save_text(approvals_file(), json.dumps(sorted(items), indent=4))
 
 
 def log(entry: dict) -> None:
@@ -154,7 +152,7 @@ def _timer_seconds(text: str):
             continue
         total += value * _UNITS[unit.rstrip("s")]
         found = True
-    return int(total) if found else None
+    return int(min(total, 10 * MAX_TIMER_SECONDS)) if found else None     # an absurdly long number is still "too long"
 
 
 def parse(text: str, targets: dict | None = None, name: str = "JazAI"):

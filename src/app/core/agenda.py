@@ -20,9 +20,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
+from app.core import safe_files
+
 MAX_BYTES = 5 * 1024 * 1024
 MAX_STEPS = 4000
 MAX_LINES = 12
+MAX_CACHED = 20
 MAX_REDIRECTS = 5
 TIMEOUT = 20
 USER_AGENT = "JazAI-Calendar/1.0 (reads one calendar link you added; https://github.com/callmeveexd/JazAI)"
@@ -45,15 +48,9 @@ def load_file() -> str:
 
 
 def save_file(path: str) -> None:
-    target = settings_file()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        data = json.loads(target.read_text(encoding="utf-8-sig"))
-        data = data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        data = {}
+    data = _config_to_change()
     data["file"] = path
-    target.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _write_config(data)
 
 
 # ------------------------------------------------------------ reading .ics
@@ -102,6 +99,18 @@ def clean(value: str, limit: int = 90) -> str:
     return value if len(value) <= limit else value[: limit - 3].rstrip() + "..."
 
 
+def _to_local(value: datetime) -> datetime:
+    """A time with a time zone as this computer's local time (without one). Windows cannot convert times before 1970
+    or after 3000 (OSError 22), and one such event must not make the whole calendar unreadable."""
+    try:
+        return value.astimezone().replace(tzinfo=None)
+    except (OSError, OverflowError, ValueError):
+        try:
+            return (value.astimezone(timezone.utc) + datetime.now().astimezone().utcoffset()).replace(tzinfo=None)
+        except (OverflowError, ValueError):
+            return value.replace(tzinfo=None)
+
+
 def parse_when(value: str, params: dict):
     """Returns (naive local datetime, is_all_day) or None."""
     value = value.strip()
@@ -112,12 +121,12 @@ def parse_when(value: str, params: dict):
     except ValueError:
         return None
     if value.endswith(("Z", "z")):
-        return stamp.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None), False
+        return _to_local(stamp.replace(tzinfo=timezone.utc)), False
     zone = params.get("TZID")
     if zone:
         try:
             from zoneinfo import ZoneInfo
-            return stamp.replace(tzinfo=ZoneInfo(zone)).astimezone().replace(tzinfo=None), False
+            return _to_local(stamp.replace(tzinfo=ZoneInfo(zone))), False
         except Exception:
             pass                                # no time zone data: treat as your local time
     return stamp, False
@@ -148,7 +157,10 @@ def parse_ics(text: str) -> list[Event]:
             current = {"exdates": set()}
             continue
         if line.upper() == "END:VEVENT":
-            event = _finish(current)
+            try:
+                event = _finish(current)
+            except (ValueError, OverflowError):
+                event = None                    # impossible numbers in one event: leave out that event only
             if event:
                 events.append(event)
             current = None
@@ -198,35 +210,87 @@ def _add_months(base: datetime, months: int):
     year, month = divmod(index, 12)
     try:
         return base.replace(year=year, month=month + 1)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
-def _candidates(event: Event):
+def _number(text, default):
+    return int(text) if re.fullmatch(r"[0-9]{1,6}", text or "") else default
+
+
+def _numbers(text):
+    return [int(part) for part in (text or "").split(",") if re.fullmatch(r"[+-]?[0-9]{1,3}", part.strip())]
+
+
+def _days_in_month(first: datetime, rule: dict):
+    """The days a rule such as BYDAY=2TU, BYDAY=MO,TU;BYSETPOS=-1 or BYMONTHDAY=-1 means in one month, in order."""
+    following = _add_months(first, 1)
+    if following is None:
+        return []
+    last = (following - timedelta(days=1)).day
+    days = set(range(1, last + 1))
+    if rule.get("BYMONTHDAY"):
+        days &= {d if d > 0 else last + 1 + d for d in _numbers(rule["BYMONTHDAY"])}
+    if rule.get("BYDAY"):
+        wanted = set()
+        for item in rule["BYDAY"].upper().split(","):
+            m = re.fullmatch(r"([+-]?[0-9]{1,2})?(MO|TU|WE|TH|FR|SA|SU)", item.strip())
+            if not m:
+                continue
+            matching = [d for d in range(1, last + 1) if (first.weekday() + d - 1) % 7 == BYDAY[m.group(2)]]
+            nth = int(m.group(1) or 0)
+            if not nth:
+                wanted.update(matching)
+            elif abs(nth) <= len(matching):
+                wanted.add(matching[nth - 1 if nth > 0 else nth])
+        days &= wanted
+    ordered = sorted(days)
+    if rule.get("BYSETPOS"):
+        ordered = sorted({ordered[p - 1 if p > 0 else p] for p in _numbers(rule["BYSETPOS"]) if p and abs(p) <= len(ordered)})
+    return ordered
+
+
+def _candidates(event: Event, since: datetime | None = None):
+    """The dates of a repeating event, in order. With `since`, long-past dates are skipped without visiting them."""
     rule = event.rrule
     freq = rule.get("FREQ", "").upper()
-    interval = max(1, int(rule["INTERVAL"])) if rule.get("INTERVAL", "").isdigit() else 1
+    interval = max(1, _number(rule.get("INTERVAL"), 1))
     base = event.start
+    ahead = max(0, (since - base).days) if since is not None else 0
     if freq == "DAILY":
-        for k in range(MAX_STEPS):
-            yield base + timedelta(days=k * interval)
+        allowed = {BYDAY[d[-2:]] for d in rule.get("BYDAY", "").upper().split(",") if d[-2:] in BYDAY}
+        first = max(0, ahead // interval - 1)
+        for k in range(first, first + MAX_STEPS):
+            when = base + timedelta(days=k * interval)
+            if not allowed or when.weekday() in allowed:
+                yield when
     elif freq == "WEEKLY":
         days = sorted({BYDAY[d[-2:]] for d in rule.get("BYDAY", "").upper().split(",") if d[-2:] in BYDAY}) or [base.weekday()]
         monday = base - timedelta(days=base.weekday())
-        for k in range(MAX_STEPS):
+        first = max(0, ahead // (7 * interval) - 1)
+        for k in range(first, first + MAX_STEPS):
             week = monday + timedelta(weeks=k * interval)
             for d in days:
                 yield week + timedelta(days=d)
-    elif freq == "MONTHLY":
-        for k in range(MAX_STEPS):
-            when = _add_months(base, k * interval)
-            if when is not None:
-                yield when
-    elif freq == "YEARLY":
-        for k in range(MAX_STEPS):
-            when = _add_months(base, 12 * k * interval)
-            if when is not None:
-                yield when
+    elif freq in ("MONTHLY", "YEARLY"):
+        by_day = bool(rule.get("BYDAY") or rule.get("BYMONTHDAY"))
+        months = [m for m in sorted(set(_numbers(rule.get("BYMONTH")))) if 1 <= m <= 12] if freq == "YEARLY" else []
+        if by_day and freq == "YEARLY" and not months and rule.get("BYDAY"):
+            yield base                          # weekdays counted over a whole year: too unusual
+            return
+        size = interval * (12 if freq == "YEARLY" else 1)
+        first = max(0, ahead // (31 * size) - 1)
+        for k in range(first, first + MAX_STEPS):
+            for month in months or [base.month if freq == "YEARLY" else None]:
+                start = base.replace(day=1, month=month) if month else base.replace(day=1)
+                start = _add_months(start, k * size)
+                if start is None:
+                    return
+                for day in _days_in_month(start, rule) if by_day else [base.day]:
+                    try:
+                        yield start.replace(day=day)
+                    except ValueError:
+                        pass                    # the 31st of a shorter month
     else:
         yield base
 
@@ -239,13 +303,19 @@ def occurrences(event: Event, start: datetime, end: datetime):
         if event.start < end and event.start + length > start:
             found.append((event.start, event.start + (event.end - event.start)))
         return found
+    duration = min(event.end - event.start, timedelta(days=366))
+    length = max(duration, timedelta(minutes=1))
     until = None
     if event.rrule.get("UNTIL"):
         parsed = parse_when(event.rrule["UNTIL"], {})
-        until = parsed[0] + (timedelta(days=1) if parsed[1] else timedelta(0)) if parsed else None
-    count = int(event.rrule["COUNT"]) if event.rrule.get("COUNT", "").isdigit() else None
+        until = parsed[0] if parsed else None
+        if parsed and parsed[1]:
+            until = min(until, datetime.max - timedelta(days=1)) + timedelta(days=1)
+    count = _number(event.rrule.get("COUNT"), None)
+    if until and until < start - length:
+        return found                            # it ended before the days you asked about
     seen = 0
-    for candidate in _candidates(event):
+    for candidate in _candidates(event, None if count is not None else start - length):
         if candidate < event.start:
             continue
         if (until and candidate > until) or (count is not None and seen >= count) or candidate >= end:
@@ -254,7 +324,7 @@ def occurrences(event: Event, start: datetime, end: datetime):
         if candidate in event.exdates:
             continue
         if candidate + length > start:
-            found.append((candidate, candidate + (event.end - event.start)))
+            found.append((candidate, candidate + duration))
     return found
 
 
@@ -268,7 +338,11 @@ def events_between(events: list[Event], start: datetime, end: datetime):
     for event in events:
         if event.uid in moved and event.rrule:
             event.exdates |= moved[event.uid]
-        for s, e in occurrences(event, start, end):
+        try:
+            found = occurrences(event, start, end)
+        except (ValueError, OverflowError):
+            continue                            # dates beyond what Python can hold: leave out that event only
+        for s, e in found:
             out.append((s, e, event))
     out.sort(key=lambda item: (item[0], item[2].summary.lower()))
     return out
@@ -284,10 +358,13 @@ def load_events(path: str) -> list[Event]:
     if stat.st_size > MAX_BYTES:
         raise ValueError("That calendar file is larger than 5 MB.")
     key = (str(file), stat.st_mtime_ns, stat.st_size)
-    if _cache.get("key") != key:
-        _cache["key"] = key
-        _cache["events"] = parse_ics(file.read_text(encoding="utf-8-sig", errors="replace"))
-    return _cache["events"]
+    cached = _cache.get(str(file))              # one entry per calendar, so that two calendars do not push each other out
+    if cached is None or cached[0] != key:
+        cached = (key, parse_ics(file.read_text(encoding="utf-8-sig", errors="replace")))
+        if len(_cache) >= MAX_CACHED:
+            _cache.clear()
+        _cache[str(file)] = cached
+    return cached[1]
 
 
 # ------------------------------------------------------------ questions
@@ -370,10 +447,20 @@ def _read_config() -> dict:
         return {}
 
 
+def _config_to_change() -> dict:
+    """Like _read_config, but raises OSError when the file is there and cannot be read: saving then would lose your calendars."""
+    try:
+        data = json.loads(safe_files.read_text(settings_file()))
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        safe_files.keep_damaged(settings_file())
+        return {}
+
+
 def _write_config(data: dict) -> None:
-    target = settings_file()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    safe_files.save_text(settings_file(), json.dumps(data, indent=2))
 
 
 def load_sources() -> list[Source]:
@@ -392,7 +479,7 @@ def load_sources() -> list[Source]:
 
 
 def _save_sources(sources: list[Source]) -> None:
-    data = _read_config()
+    data = _config_to_change()
     legacy = data.get("file") if isinstance(data.get("file"), str) else ""
     data["sources"] = [{"kind": s.kind, "value": s.value, "name": s.name} for s in sources if not (s.kind == "file" and s.value == legacy)]
     _write_config(data)
@@ -432,7 +519,7 @@ def add_file(path: str) -> Source:
 
 
 def remove_source(source_id: str) -> None:
-    data = _read_config()
+    data = _config_to_change()
     if isinstance(data.get("file"), str) and _source_id("file", data["file"]) == source_id:
         data["file"] = ""
     data["sources"] = [s for s in (data.get("sources") or [])
@@ -465,8 +552,7 @@ def _read_status() -> dict:
 
 
 def _write_status(data: dict) -> None:
-    _status_file().parent.mkdir(parents=True, exist_ok=True)
-    _status_file().write_text(json.dumps(data, indent=2), encoding="utf-8")
+    safe_files.save_text(_status_file(), json.dumps(data, indent=2))
 
 
 def source_status(source: Source) -> str:
@@ -529,7 +615,6 @@ def download(url: str, getter=None, resolver=socket.getaddrinfo) -> bytes:
 
 def sync_source(source: Source, getter=None, resolver=socket.getaddrinfo, now: datetime | None = None) -> int:
     """Download an online calendar into the cache. Returns the number of events. Keeps the old copy if anything fails."""
-    status = _read_status()
     stamp = (now or datetime.now()).replace(microsecond=0).isoformat()
     try:
         data = download(source.value, getter, resolver)
@@ -540,14 +625,23 @@ def sync_source(source: Source, getter=None, resolver=socket.getaddrinfo, now: d
         cache_dir().mkdir(parents=True, exist_ok=True)
         temporary = cache_path(source.id).with_suffix(".tmp")
         temporary.write_bytes(data)
-        temporary.replace(cache_path(source.id))
-        status[source.id] = {"at": stamp, "ok": True, "events": count}
+        safe_files.replace(temporary, cache_path(source.id))
+        result = {"at": stamp, "ok": True, "events": count}
         return count
     except SyncError as error:
-        status[source.id] = {"at": stamp, "ok": False, "message": str(error)}
+        result = {"at": stamp, "ok": False, "message": str(error)}
         raise
+    except Exception as error:                  # a full disk, a busy file: say so, and let the other calendars sync
+        problem = SyncError("The calendar could not be saved (%s)." % type(error).__name__)
+        result = {"at": stamp, "ok": False, "message": str(problem)}
+        raise problem from error
     finally:
-        _write_status(status)
+        status = _read_status()
+        status[source.id] = result
+        try:
+            _write_status(status)
+        except OSError as error:
+            print("Could not save the calendar status:", error)
 
 
 def sync_all(sources: list[Source] | None = None, getter=None, resolver=socket.getaddrinfo) -> list[tuple[str, bool, str]]:

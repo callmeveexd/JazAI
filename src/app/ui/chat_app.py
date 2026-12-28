@@ -6,6 +6,8 @@ import time
 import os
 import json
 import shutil
+import hashlib
+import threading
 import uuid
 import concurrent.futures
 from urllib.parse import quote
@@ -14,6 +16,7 @@ from pathlib import Path
 import requests
 
 from PySide6.QtCore import QThread, Signal, QTimer
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -34,6 +37,7 @@ sys.path.insert(0, str(WORKSPACE))
 
 from app.core.engine import JazAIEngine
 from app.core.model_settings import load_model
+from app.core import local_traffic
 from app.core import voice_client
 from app.core import commands
 from app.core import updater
@@ -172,18 +176,30 @@ def online(url):
 
 
 STARTED_SERVICES = {}
+SERVICES_LOCK = threading.Lock()
+CLOSING = threading.Event()          # set when the window closes: nothing new is started after that
+
+
+def register_service(name, process):
+    with SERVICES_LOCK:
+        if not CLOSING.is_set():
+            STARTED_SERVICES[name] = process
+            return
+    process.terminate()
 
 
 def start_service(command, env=None, name=None):
     try:
+        if CLOSING.is_set():
+            return False
         process = subprocess.Popen(
             command,
-            cwd=str(WORKSPACE),
+            cwd=str(APP_DATA_DIR),          # not inside the app folder: Windows cannot rename a folder in use, so an update would fail
             env=env,
             creationflags=subprocess.CREATE_NO_WINDOW
         )
         if name:
-            STARTED_SERVICES[name] = process
+            register_service(name, process)
         return True
     except Exception as error:
         print("Could not start service:", error)
@@ -213,7 +229,8 @@ def stop_started_services():
     running when JazAI opened is left alone."""
     stopped_memory = False
     for name in ("voice", "dashboard", "hindsight"):
-        process = STARTED_SERVICES.pop(name, None)
+        with SERVICES_LOCK:
+            process = STARTED_SERVICES.pop(name, None)
         if process is None or process.poll() is not None:
             continue
         try:
@@ -235,7 +252,18 @@ def stop_started_services():
         stop_embedded_postgres()
 
 
+def wait_until_online(url, seconds, process=None):
+    """Ask once a second. Gives up early when JazAI is closing or the program it waits for has ended."""
+    for _ in range(seconds):
+        if CLOSING.is_set() or online(url):
+            return
+        if process is not None and process.poll() is not None:
+            return
+        CLOSING.wait(1)
+
+
 def start_required_services():
+    """Can take minutes (a slow disk, a first start), so the window runs it on another thread."""
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     HINDSIGHT_DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -246,12 +274,9 @@ def start_required_services():
         if not ollama_exe:
             print("Ollama executable was not found.")
         else:
-            start_service([ollama_exe, "serve"])
+            start_service([ollama_exe, "serve"], local_traffic.for_ollama())
 
-    for _ in range(30):
-        if online(OLLAMA_URL):
-            break
-        time.sleep(1)
+    wait_until_online(OLLAMA_URL, 30)
 
     if not online(HINDSIGHT_HEALTH_URL):
         hindsight_exe = find_hindsight()
@@ -279,10 +304,7 @@ def start_required_services():
                 "--log-level", "info"
             ], env, name="hindsight")
 
-    for _ in range(90):
-        if online(HINDSIGHT_HEALTH_URL):
-            break
-        time.sleep(1)
+    wait_until_online(HINDSIGHT_HEALTH_URL, 90, STARTED_SERVICES.get("hindsight"))
 
     # The old Node-based Brain Dashboard only starts when JAZAI_DASHBOARD=1 (the Brain page no longer needs it).
     if os.environ.get("JAZAI_DASHBOARD") == "1" and online(HINDSIGHT_HEALTH_URL) and not online(DASHBOARD_URL):
@@ -299,25 +321,26 @@ def start_required_services():
             ], name="dashboard")
 
             if started:
-                for _ in range(60):
-                    if online(DASHBOARD_URL):
-                        break
-                    time.sleep(1)
+                wait_until_online(DASHBOARD_URL, 60)
 
 
 class ChatWorker(QThread):
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, engine, message):
+    def __init__(self, engine, message, ready=None):
         super().__init__()
         self.engine = engine
         self.message = message
+        self.ready = ready          # an event: Ollama and the memory service have been started
 
     def run(self):
         try:
-            answer = self.engine.respond(self.message)
-            self.completed.emit(answer)
+            if self.ready is not None:
+                self.ready.wait(600)
+            if CLOSING.is_set():
+                raise RuntimeError("JazAI is closing.")
+            self.engine.respond(self.message, self.completed.emit)
         except Exception as error:
             self.failed.emit(str(error))
 
@@ -340,9 +363,22 @@ class FunctionWorker(QThread):
 
 class JazAIWindow(QMainWindow):
     companion_request = Signal(str, object)
+    task_result = Signal(object, object)        # (what to call, its argument): from a task's thread to the window's
+    task_over = Signal(object)
+    closed = Signal()
 
-    def __init__(self):
+    def __init__(self, start_services=None):
         super().__init__()
+        CLOSING.clear()
+        self.closing = False
+        self.send_waiting = False
+        self.start_services = start_services
+        self.services_ready = threading.Event()
+        self.task_result.connect(self.task_callback)
+        self.task_over.connect(self.task_forget)
+        self.companion_waiting = set()      # questions from a companion device that have no answer yet
+        self.companion_asking = None
+        self.announced_reminders = set()
 
         self.engine = JazAIEngine(model=load_model(), bank_id=load_or_create_bank_id())
         self.worker = None
@@ -433,9 +469,33 @@ class JazAIWindow(QMainWindow):
 
         self.change_page(0)
         self.update_observation_button()
-        self.start_voice_in_background()
+        if self.start_services is None:
+            self.services_ready.set()
+            self.start_voice_in_background()
+        else:
+            self.start_services_in_background()
         self.start_companion_if_enabled()
         self.check_for_update()
+
+    def start_services_in_background(self):
+        """The window opens at once; Ollama and the memory service follow. A message sent before they are up waits for them."""
+        self.chat_display.setPlaceholderText("JazAI is starting its AI and memory services. You can already type a message.")
+        self.talk_button.setEnabled(False)
+
+        def start(_progress):
+            try:
+                self.start_services()
+            finally:
+                self.services_ready.set()
+
+        self.run_voice_task(start, self.services_started, self.services_started)
+
+    def services_started(self, _result=None):
+        self.chat_display.setPlaceholderText("Start a conversation with JazAI.")
+        self.check_services()
+        self.start_voice_in_background()            # after the memory service, so that they do not slow each other down
+        if self.pages.currentIndex() == 1:
+            self.brain_page.reload()
 
     def create_chat_page(self):
         page = QWidget()
@@ -534,6 +594,10 @@ class JazAIWindow(QMainWindow):
             retain=self.brain_retain,
         )
         self.pages.addWidget(self.brain_page)
+        self.late_refresh_timer = QTimer(self)      # one timer: several answers in a row still give one late refresh
+        self.late_refresh_timer.setSingleShot(True)
+        self.late_refresh_timer.setInterval(45000)
+        self.late_refresh_timer.timeout.connect(self.refresh_brain_late)
 
     def brain_submit(self, text):
         self.chat_input.setText(text)
@@ -547,8 +611,14 @@ class JazAIWindow(QMainWindow):
         self.engine.memory.retain(bank_id=bank_id, content=content, context=context, tags=tags)
 
     def refresh_brain_soon(self):
+        # The memory service works out a new memory in its own time, so look once soon and once more later.
         if self.pages.currentIndex() == 1:
             QTimer.singleShot(6000, self.brain_page.reload)
+            self.late_refresh_timer.start()
+
+    def refresh_brain_late(self):
+        if self.pages.currentIndex() == 1:
+            self.brain_page.reload()
 
     def create_monitor_page(self):
         page = QWidget()
@@ -575,6 +645,7 @@ class JazAIWindow(QMainWindow):
         layout.addStretch()
 
         self.pages.addWidget(page)
+        self.checking_services = False
         self.check_services()
 
     def create_knowledge_page(self):
@@ -600,6 +671,7 @@ class JazAIWindow(QMainWindow):
         row.addWidget(local_btn)
         row.addWidget(kiwix_btn)
         row.addWidget(import_btn)
+        self.knowledge_buttons = [local_btn, kiwix_btn, import_btn]
         self.knowledge_status = QLabel()
         layout.addWidget(title)
         layout.addWidget(note)
@@ -616,9 +688,28 @@ class JazAIWindow(QMainWindow):
             self.knowledge_status.setText(
                 "Local library: %d documents / %d sources" % (stats["documents"], stats["sources"]))
 
+    def knowledge_busy(self, busy):
+        for button in self.knowledge_buttons:
+            button.setEnabled(not busy)
+
+    def knowledge_task(self, function, on_done, on_fail):
+        """One Knowledge Library job at a time, on another thread: a search or an import can take a while."""
+        self.knowledge_busy(True)
+
+        def done(result):
+            self.knowledge_busy(False)
+            on_done(result)
+
+        def failed(error):
+            self.knowledge_busy(False)
+            on_fail(error)
+
+        self.run_voice_task(function, done, failed)
+
     def search_local_knowledge(self):
-        try:
-            rows = self.knowledge_library.search(self.knowledge_query.text(), 12)
+        query = self.knowledge_query.text()
+
+        def done(rows):
             blocks = []
             for x in rows:
                 blocks.append("%s\nSource: %s\nVerification: %s\n%s\nURL: %s" % (
@@ -626,8 +717,9 @@ class JazAIWindow(QMainWindow):
                     x["content"][:1000], x["uri"] or "Not supplied"))
             self.knowledge_results.setPlainText("\n\n".join(blocks) or "No matching local documents found.")
             self.refresh_knowledge_status()
-        except Exception as error:
-            QMessageBox.critical(self, "Knowledge search failed", str(error))
+
+        self.knowledge_task(lambda _progress: self.knowledge_library.search(query, 12), done,
+                            lambda error: QMessageBox.critical(self, "Knowledge search failed", error))
 
     def search_kiwix_catalog(self):
         query = self.knowledge_query.text().strip()
@@ -635,15 +727,17 @@ class JazAIWindow(QMainWindow):
             QMessageBox.information(self, "Kiwix Catalog", "Enter a search phrase first.")
             return
         self.knowledge_results.setPlainText("Searching Kiwix catalog...")
-        try:
-            rows = self.knowledge_library.search_kiwix_catalog(query)
+
+        def done(rows):
             blocks = []
             for x in rows:
                 blocks.append("%s\n%s\nCatalog ID: %s\nLinks: %s" % (
                     x["title"], x["summary"], x["id"], " | ".join(x["links"][:3])))
             self.knowledge_results.setPlainText("\n\n".join(blocks) or "No catalog matches found.")
-        except Exception as error:
-            self.knowledge_results.setPlainText("Kiwix catalog request failed. Check internet access.\n" + str(error))
+
+        self.knowledge_task(
+            lambda _progress: self.knowledge_library.search_kiwix_catalog(query), done,
+            lambda error: self.knowledge_results.setPlainText("Kiwix catalog request failed. Check internet access.\n" + error))
 
     def import_knowledge_zim(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select ZIM archive", "", "ZIM archives (*.zim)")
@@ -652,14 +746,22 @@ class JazAIWindow(QMainWindow):
         limit, ok = QInputDialog.getInt(self, "Import limit", "Maximum HTML articles:", 1000, 1, 100000, 500)
         if not ok:
             return
-        try:
-            count = self.knowledge_library.import_zim(path, limit)
+        self.knowledge_results.setPlainText("Importing. This can take several minutes; you can keep using JazAI.")
+
+        def done(count):
             self.knowledge_results.setPlainText(
                 "Imported %d articles. All imported material remains unverified." % count)
             self.refresh_knowledge_status()
-        except Exception as error:
-            QMessageBox.critical(self, "ZIM import failed", str(error) +
-                "\nInstall optional helper: py -m pip install -r requirements-knowledge-library.txt")
+
+        def failed(error):
+            self.knowledge_results.setPlainText("The import did not finish.")
+            # The helper belongs in the Python that JazAI itself runs on, which "py" usually is not.
+            python = str(Path(sys.executable).with_name(Path(sys.executable).name.replace("pythonw", "python")))
+            QMessageBox.critical(self, "ZIM import failed", error +
+                '\nIf the optional helper is missing, run this in PowerShell and restart JazAI:\n& "%s" -m pip install -r "%s"'
+                % (python, WORKSPACE.parent / "requirements-knowledge-library.txt"))
+
+        self.knowledge_task(lambda _progress: self.knowledge_library.import_zim(path, limit), done, failed)
 
     def add_model_controls(self, layout):
         from app.core.model_advisor import load_catalog
@@ -870,11 +972,15 @@ class JazAIWindow(QMainWindow):
             return
 
         if self.worker is not None and self.worker.isRunning():
+            if self.send_button.isEnabled() and not self.send_waiting:
+                # The answer is on the screen and only the last message is still being saved: send this one right after.
+                self.send_waiting = True
+                self.worker.finished.connect(self.send_waiting_message)
             return
 
         self.chat_input.clear()
 
-        if self.try_command(message):
+        if self.command_for(None, message)[0]:
             return
 
         self.engine.reply_will_be_spoken = bool(
@@ -892,21 +998,40 @@ class JazAIWindow(QMainWindow):
             + safe_message
         )
 
+        if not self.services_ready.is_set():
+            self.chat_display.append(
+                "<i style='color:#aaaaaa'>JazAI is still starting its AI and memory services. "
+                "Your message is answered as soon as they are ready.</i>"
+            )
         self.chat_display.append("<i>JazAI is thinking...</i>")
         self.send_button.setEnabled(False)
 
         self.set_hud("thinking")
-        self.worker = ChatWorker(self.engine, message)
+        self.worker = ChatWorker(self.engine, message, self.services_ready)
         self.worker.completed.connect(self.show_answer)
         self.worker.failed.connect(self.show_error)
         self.worker.start()
 
+    def send_waiting_message(self):
+        self.send_waiting = False
+        if not self.closing:
+            self.send_message()
+
     def remove_thinking_message(self):
+        # Not simply the last line: a reminder, a timer or a finished command can have written below it meanwhile.
+        block = self.chat_display.document().lastBlock()
+        while block.isValid() and block.text() != "JazAI is thinking...":
+            block = block.previous()
+        if not block.isValid():
+            return
         cursor = self.chat_display.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-        cursor.select(cursor.SelectionType.BlockUnderCursor)
+        cursor.setPosition(block.position())
+        cursor.movePosition(cursor.MoveOperation.EndOfBlock, cursor.MoveMode.KeepAnchor)
         cursor.removeSelectedText()
-        cursor.deleteChar()
+        if block.previous().isValid():
+            cursor.deletePreviousChar()
+        else:
+            cursor.deleteChar()
 
     def show_answer(self, answer):
         self.remove_thinking_message()
@@ -999,17 +1124,39 @@ class JazAIWindow(QMainWindow):
 
     # ---- voice: push-to-talk and spoken replies ----
     def run_voice_task(self, function, on_done=None, on_fail=None):
-        worker = FunctionWorker(function)
+        # The callbacks go through the window's own signals. Connecting them to the worker made it keep itself alive,
+        # so every task stayed in memory until JazAI closed.
+        over, result = self.task_over, self.task_result
+        key = object()
+
+        def run(progress):
+            try:
+                value = function(progress)
+            except Exception as error:
+                if on_fail:
+                    result.emit(on_fail, str(error))
+            else:
+                if on_done:
+                    result.emit(on_done, value)
+            finally:
+                over.emit(key)
+
+        worker = FunctionWorker(run)
+        worker.key = key
+        if self.closing:
+            return worker                   # nothing new starts while JazAI closes
         self.voice_workers.append(worker)
-        if on_done:
-            worker.finished_ok.connect(on_done)
-        if on_fail:
-            worker.failed.connect(on_fail)
-        worker.finished.connect(
-            lambda w=worker: self.voice_workers.remove(w) if w in self.voice_workers else None
-        )
         worker.start()
         return worker
+
+    def task_callback(self, function, value):
+        if not self.closing:
+            function(value)
+
+    def task_forget(self, key):
+        for worker in [w for w in self.voice_workers if w.key is key]:
+            if worker.wait(2000):           # its work is done; the thread itself ends within a moment
+                self.voice_workers.remove(worker)
 
     def start_voice_in_background(self):
         if not voice_client.installed():
@@ -1031,7 +1178,7 @@ class JazAIWindow(QMainWindow):
 
         def start(_progress):
             ok = voice_client.start_helper(
-                lambda process: STARTED_SERVICES.__setitem__("voice", process)
+                lambda process: register_service("voice", process)
             )
             if ok:
                 try:  # a helper that was already running may have another voice
@@ -1164,6 +1311,18 @@ class JazAIWindow(QMainWindow):
         safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
         self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, who, safe))
 
+    def command_for(self, future, message):
+        """try_command for a message from this computer (future is None) or from a device. While a permission question is
+        on the screen another message can come in, so each one puts back what the one before it was working with.
+        Returns (handled, whether the answer is still to come)."""
+        before = self.companion_asking, self.silent_next_reply
+        self.companion_asking, self.silent_next_reply = future, future is not None   # a device speaks its own answer
+        try:
+            handled = self.try_command(message)
+            return handled, future is not None and self.companion_asking is None
+        finally:
+            self.companion_asking, self.silent_next_reply = before
+
     def try_command(self, message):
         reminder = reminders.parse(message, datetime.now(), self.engine.persona_settings["name"])
         if reminder is not None:
@@ -1198,7 +1357,7 @@ class JazAIWindow(QMainWindow):
                 )
                 if answer == QMessageBox.Yes:
                     approved.add(action.key)
-                    commands.save_approved(approved)
+                    self.save_approvals(approved)
                 else:
                     allowed = False
             if not allowed:
@@ -1220,6 +1379,12 @@ class JazAIWindow(QMainWindow):
         self.speak_reply(reply)
         return True
 
+    def save_approvals(self, approved):
+        try:
+            commands.save_approved(approved)
+        except OSError as error:                # the answer still counts this time; JazAI will ask again next time
+            print("Could not save the approval:", error)
+
     def handle_teardown(self, message, url):
         """"How is example.com built?": reads that one public page (asking first for each new site)."""
         from urllib.parse import urlparse
@@ -1240,14 +1405,14 @@ class JazAIWindow(QMainWindow):
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
                 if answer == QMessageBox.Yes:
                     approved.add(key)
-                    commands.save_approved(approved)
+                    self.save_approvals(approved)
                 else:
                     allowed = False
             if not allowed:
                 reply = "Okay, I will not open that website."
                 commands.log({"action": key, "text": message, "outcome": "declined"})
             else:
-                self.teardown_busy = True
+                self.teardown_busy, self.teardown_silent = True, self.silent_next_reply
                 commands.log({"action": key, "text": message, "outcome": "started"})
                 self.set_hud("thinking")
                 self.run_voice_task(lambda _progress: teardown.teardown(url), self.teardown_done, self.teardown_failed)
@@ -1261,14 +1426,16 @@ class JazAIWindow(QMainWindow):
         self.set_hud("ready")
         self.say("JazAI", "#8fd694", text)
         self.hud.say(text.split("\n")[0])
-        self.speak_reply(" ".join(text.split("\n")[:3]))
+        if not self.teardown_silent:
+            self.speak_alert(" ".join(text.split("\n")[:3]))
 
     def teardown_failed(self, error):
         self.teardown_busy = False
         self.set_hud("ready")
         text = str(error) or "I could not look at that website."
         self.say("JazAI", "#8fd694", text)
-        self.speak_reply(text)
+        if not self.teardown_silent:
+            self.speak_alert(text)
 
     def handle_reminder(self, message, request):
         self.say("You", "#79b8ff", message)
@@ -1285,30 +1452,46 @@ class JazAIWindow(QMainWindow):
         return True
 
     def handle_calendar(self, message, question):
+        """Read on another thread: a big calendar takes seconds, and OneDrive may have to download the file first."""
         self.say("You", "#79b8ff", message)
-        try:
-            reply = agenda.respond(question, datetime.now(), agenda.load_sources())
-            outcome = "ran"
-        except Exception as error:
-            reply = "I could not read your calendar: " + str(error)
-            outcome = "failed: " + str(error)
-        commands.log({"action": "calendar:" + question.kind, "text": message, "outcome": outcome})
-        self.last_command_reply = reply
-        self.say("JazAI", "#8fd694", reply)
-        self.hud.say(reply)
-        self.speak_reply(reply)
+        asked, self.companion_asking = self.companion_asking, None
+        silent, self.silent_next_reply = self.silent_next_reply, False
+        self.last_command_reply = ""
+
+        def answer(reply, outcome="ran"):
+            commands.log({"action": "calendar:" + question.kind, "text": message, "outcome": outcome})
+            self.last_command_reply = reply
+            self.say("JazAI", "#8fd694", reply)
+            self.hud.say(reply)
+            if not silent:
+                self.speak_reply(reply)
+            if asked is not None:
+                self.companion_answer(asked, reply)
+
+        self.run_voice_task(
+            lambda _progress: agenda.respond(question, datetime.now(), agenda.load_sources()), answer,
+            lambda error: answer("I could not read your calendar: " + error, "failed: " + error))
         return True
 
     def check_reminders(self):
         """Runs every 15 seconds, and once shortly after start-up (which announces any that came due while JazAI was closed)."""
+        if self.closing:
+            return                      # nobody would see it: it is announced at the next start
         try:
             now = datetime.now()
             due = self.reminder_store.due(now)
         except Exception as error:
             print("Reminder check failed:", error)
             return
+        texts = []
         for item in due:
-            self.reminder_store.remove(item["id"])
+            try:
+                self.reminder_store.remove(item["id"])
+            except OSError as error:            # the file is busy: say it now anyway, and take it off the list next time
+                print("Could not remove a reminder:", error)
+            if item["id"] in self.announced_reminders:
+                continue
+            self.announced_reminders.add(item["id"])
             text = reminders.alert_text(item, now)
             commands.log({"action": "reminder:alert", "text": item["text"], "outcome": "announced"})
             if self.companion_server is not None:
@@ -1316,13 +1499,21 @@ class JazAIWindow(QMainWindow):
             self.say("JazAI", "#8fd694", text)
             QApplication.beep()
             self.hud.say(text)
-            self.speak_reply(text)
+            texts.append(text)
+        if texts:
+            self.speak_alert(" ".join(texts))
+
+    def speak_alert(self, text):
+        """Speak something that is not the reply to a message, so a companion's waiting reply stays marked as silent."""
+        silent, self.silent_next_reply = self.silent_next_reply, False
+        self.speak_reply(text)
+        self.silent_next_reply = silent
 
     def timer_done(self, seconds):
         text = "Your " + commands.describe_seconds(seconds) + " timer is done."
         self.say("JazAI", "#8fd694", text)
         QApplication.beep()
-        self.speak_reply(text)
+        self.speak_alert(text)
 
     def add_command_controls(self, layout):
         heading = QLabel("Commands")
@@ -1343,8 +1534,8 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(forget_button)
 
     def edit_command_list(self):
-        path = commands.ensure_targets_file()
         try:
+            path = commands.ensure_targets_file()
             subprocess.Popen(["notepad.exe", str(path)])
         except OSError as error:
             QMessageBox.warning(self, "Could not open the list", str(error))
@@ -1359,8 +1550,13 @@ class JazAIWindow(QMainWindow):
             self.set_update_status("Updates apply to the installed copy of JazAI. This is a development folder.")
             return
         self.set_update_status("Checking for updates...")
+
+        def look(_progress):
+            updater.refresh_setup_tools()
+            return updater.check_latest(force=force)
+
         self.run_voice_task(
-            lambda _progress: updater.check_latest(force=force),
+            look,
             self.update_checked,
             lambda error: self.set_update_status("Could not check for updates: " + error),
         )
@@ -1501,6 +1697,9 @@ class JazAIWindow(QMainWindow):
         except ValueError as error:
             self.persona_status.setText(str(error))
             return
+        except OSError as error:
+            self.persona_status.setText("Could not save, so nothing was changed: " + str(error))
+            return
         self.engine.persona_settings = clean
         self.persona_name.setText(clean["name"])
         self.persona_status.setText("Saved. It applies to your next message.")
@@ -1512,36 +1711,62 @@ class JazAIWindow(QMainWindow):
         self.companion_request.emit(text, future)
         return future.result(timeout=300)
 
+    def companion_answer(self, future, text):
+        self.companion_waiting.discard(future)
+        if not future.done():
+            future.set_result(text)
+
     def companion_ask(self, text, future):
-        if self.worker is not None and self.worker.isRunning():
-            future.set_result("I am busy with another request. Please ask again in a moment.")
+        self.companion_waiting.add(future)
+        if self.closing:
+            self.companion_answer(future, "JazAI is closing.")
             return
-        self.silent_next_reply = True          # the device speaks the answer, not this computer
-        if self.try_command(text):
-            future.set_result(self.last_command_reply)
+        try:
+            self.companion_ask_now(text, future)
+        except Exception as error:          # without an answer the device would wait for five minutes
+            print("Companion request failed:", error)
+            self.companion_answer(future, "Sorry, something went wrong.")
+
+    def companion_ask_now(self, text, future):
+        if self.worker is not None and self.worker.isRunning():
+            self.companion_answer(future, "I am busy with another request. Please ask again in a moment.")
+            return
+        handled, later = self.command_for(future, text)
+        if handled:
+            if not later:                      # a calendar answer comes later, and is sent from there
+                self.companion_answer(future, self.last_command_reply)
             return
         self.engine.reply_will_be_spoken = True
         self.say("You (companion)", "#79b8ff", text)
         self.chat_display.append("<i>JazAI is thinking...</i>")
         self.send_button.setEnabled(False)
         self.set_hud("thinking")
-        self.worker = ChatWorker(self.engine, text)
+        self.worker = ChatWorker(self.engine, text, self.services_ready)
 
         def done(answer):
-            self.show_answer(answer)
-            future.set_result(answer)
+            self.companion_answer(future, answer)      # first, so that nothing below can keep the device waiting
+            self.silent_next_reply = True              # the device speaks the answer, not this computer
+            try:
+                self.show_answer(answer)
+            finally:
+                self.silent_next_reply = False
 
         def failed(error):
-            self.silent_next_reply = False
+            self.companion_answer(future, "Sorry, something went wrong.")
             self.show_error(error)
-            future.set_result("Sorry, something went wrong.")
 
         self.worker.completed.connect(done)
         self.worker.failed.connect(failed)
         self.worker.start()
 
     def start_companion_if_enabled(self):
+        if self.closing:
+            return
         settings = companion.load_settings()
+        if settings.get("unreadable"):          # held by another program: look again, or the devices stay out until a restart
+            self.companion_status.setText("The companion settings file is busy. JazAI tries again in a moment.")
+            QTimer.singleShot(10000, self, self.start_companion_if_enabled)
+            return
         if not settings["enabled"]:
             return
         self.stop_companion()
@@ -1639,7 +1864,7 @@ class JazAIWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "Online calendar", "A name for it (for example: Work, Family):")
         try:
             agenda.add_link(text, name.strip() if ok else "")
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Calendar", str(error))
             return
         self.calendar_sync(force=True)
@@ -1648,22 +1873,34 @@ class JazAIWindow(QMainWindow):
         path, _filter = QFileDialog.getOpenFileName(self, "Choose a calendar file", "", "Calendar files (*.ics)")
         if not path:
             return
-        try:
+        self.calendar_refresh_status("Reading the file...")
+
+        def work(_progress):
             count = len(agenda.load_events(path))
             agenda.add_file(path)
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Calendar", "That file could not be added: " + str(error))
-            return
-        self.calendar_refresh_status("Added the file (%d events)." % count)
+            return count
+
+        def failed(error):
+            self.calendar_refresh_status()
+            QMessageBox.warning(self, "Calendar", "That file could not be added: " + error)
+
+        self.run_voice_task(work, lambda count: self.calendar_refresh_status("Added the file (%d events)." % count), failed)
 
     def calendar_remove(self):
         sources = agenda.load_sources()
         if not sources:
             return
-        names = [source.name + " (" + source.kind + ")" for source in sources]
+        names = []
+        for source in sources:                  # two calendars can have the same name
+            name = source.name + " (" + source.kind + ")"
+            names.append(name if name not in names else "%s #%d" % (name, len(names) + 1))
         choice, ok = QInputDialog.getItem(self, "Remove a calendar", "Which calendar should JazAI stop using?", names, 0, False)
         if ok and choice in names:
-            agenda.remove_source(sources[names.index(choice)].id)
+            try:
+                agenda.remove_source(sources[names.index(choice)].id)
+            except OSError as error:
+                QMessageBox.warning(self, "Calendar", "The calendar could not be removed: " + str(error))
+                return
             self.calendar_refresh_status("Removed. The calendar itself was not touched.")
 
     def calendar_sync_if_due(self):
@@ -1692,11 +1929,25 @@ class JazAIWindow(QMainWindow):
 
         self.run_voice_task(work, done, failed)
 
+    def save_companion_settings(self, settings):
+        try:
+            companion.save_settings(settings)
+            return True
+        except OSError as error:
+            self.companion_status.setText("Could not save the companion settings, so nothing was changed: %s" % error)
+            saved = companion.load_settings()       # show what is really in force
+            for box, key in ((self.companion_box, "enabled"), (self.companion_network_box, "network")):
+                box.blockSignals(True)
+                box.setChecked(saved[key])
+                box.blockSignals(False)
+            return False
+
     def companion_settings_changed(self, _checked=False):
         settings = companion.load_settings()
         settings["enabled"] = self.companion_box.isChecked()
         settings["network"] = self.companion_network_box.isChecked()
-        companion.save_settings(settings)
+        if not self.save_companion_settings(settings):
+            return
         self.stop_companion()
         if settings["enabled"]:
             self.start_companion_if_enabled()
@@ -1713,7 +1964,10 @@ class JazAIWindow(QMainWindow):
         code = self.companion_code_input.text().strip()
         if not self.companion_ensure_on():
             return
-        result = self.companion_server.submit_code(code)
+        try:
+            result = self.companion_server.submit_code(code)
+        except Exception:                       # no answer within five seconds
+            result = {"status": "off"}
         status = result.get("status")
         if status == "paired":
             self.companion_code_label.setText("Paired with %s (%s). It is ready." % (result["device"], result["address"] or "this computer"))
@@ -1743,7 +1997,8 @@ class JazAIWindow(QMainWindow):
     def companion_forget(self):
         settings = companion.load_settings()
         settings["devices"] = {}
-        companion.save_settings(settings)
+        if not self.save_companion_settings(settings):
+            return                      # still paired: do not say otherwise
         if self.companion_server is not None:
             self.companion_server.settings["devices"] = {}
         self.companion_code_label.setText("All paired devices were forgotten.")
@@ -1755,21 +2010,43 @@ class JazAIWindow(QMainWindow):
             ("Brain Dashboard (optional)", DASHBOARD_URL)
         ]
 
-        for label, (name, url) in zip(self.service_labels, checks):
-            label.setText(
-                name + (": Online" if online(url) else ": Offline")
-            )
+        if self.checking_services:
+            return
+        self.checking_services = True
+        for label, (name, _url) in zip(self.service_labels, checks):
+            label.setText(name + ": Checking")
+
+        def done(results):
+            self.checking_services = False
+            for label, (name, _url), ok in zip(self.service_labels, checks, results):
+                label.setText(name + (": Online" if ok else ": Offline"))
+
+        self.run_voice_task(lambda _progress: [online(url) for _name, url in checks], done, lambda _error: done([False] * 3))
+
+    def running_workers(self):
+        workers = [self.worker, getattr(self, "model_worker", None)] + list(self.voice_workers)
+        return [w for w in workers if w is not None and w.isRunning()]
 
     def closeEvent(self, event):
+        event.accept()
+        if self.closing:
+            return
+        self.closing = True
+        CLOSING.set()
         if getattr(self, "sprite_window", None) is not None:
             self.sprite_window.remember_position()
             self.sprite_window.close()
+        self.hide()                 # what follows can take a while, and a window that waits looks frozen
 
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.wait()
+        for future in list(self.companion_waiting):     # a device's question would keep its thread, and JazAI, alive
+            self.companion_answer(future, "JazAI is closing.")
 
-        for voice_worker in list(self.voice_workers):
-            voice_worker.wait(3000)
+        # With conversation saving on, a message may be on its way into memory: give it time. An unfinished answer has nobody to read it.
+        if self.engine.observation_enabled and self.worker is not None and self.worker.isRunning():
+            self.worker.wait(SAVE_WAIT_MS)
+        deadline = time.monotonic() + CLOSE_WAIT_MS / 1000
+        for worker in self.running_workers():
+            worker.wait(max(0, int(1000 * (deadline - time.monotonic()))))
 
         self.stop_companion()
         for process in self.companion_processes:
@@ -1777,22 +2054,123 @@ class JazAIWindow(QMainWindow):
                 process.terminate()
 
         try:
-            self.engine.close()
+            if not self.running_workers():      # otherwise closing the memory connection only waits for the stuck call
+                self.engine.close()
         except Exception as error:
             print("JazAI did not close its memory connection cleanly:", error)
         finally:
             stop_started_services()
+        self.closed.emit()
 
-        event.accept()
+
+CLOSE_WAIT_MS = 3000
+SAVE_WAIT_MS = 45000        # together with the rest this must stay under the 90 seconds the updater waits for JazAI to end
+
+
+def leave(window, code):
+    """End the program. A thread still stuck in a download or a request would keep it running for minutes,
+    or make Qt abort ("QThread: Destroyed while thread is still running")."""
+    deadline = time.monotonic() + 1
+    while True:
+        threads = [t for t in threading.enumerate() if t is not threading.main_thread() and not t.daemon]
+        if not threads and not window.running_workers():
+            sys.exit(code)
+        if time.monotonic() > deadline:
+            for stream in (sys.stdout, sys.stderr):
+                if stream is not None:
+                    stream.flush()
+            os._exit(code)
+        time.sleep(0.05)
+
+
+def instance_name():
+    return "JazAI-" + hashlib.sha256(str(APP_DATA_DIR).lower().encode("utf-8")).hexdigest()[:16]
+
+
+def let_others_come_forward():
+    """Windows lets a program bring its window to the front only when the program you just started allows it."""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)
+
+
+def show_running_instance(name, wait_ms=90000):         # longer than closing can take (SAVE_WAIT_MS and the rest)
+    """True when JazAI is already open: it was asked to come to the front. Two at once would fight over the companion
+    port and say every reminder twice, and closing the first would stop the memory service under the second."""
+    let_others_come_forward()           # before connecting: the other JazAI answers at once
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    if not socket.waitForConnected(500):
+        return False
+    socket.write(b"show")
+    socket.waitForBytesWritten(500)
+    # It answers late while its window is still being made (a slow first start) or while it is busy. While it closes and
+    # stops its services it does not answer; the wait then ends when it has gone, and this start goes on.
+    deadline = time.monotonic() + wait_ms / 1000
+    while time.monotonic() < deadline:
+        if socket.bytesAvailable() or socket.waitForReadyRead(500) or socket.bytesAvailable():
+            return True
+        if socket.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+            break
+    return False
+
+
+def listen_for_second_start(name, window_of):
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    QLocalServer.removeServer(name)
+
+    def connected():
+        while server.hasPendingConnections():
+            socket = server.nextPendingConnection()
+            socket.disconnected.connect(socket.deleteLater)
+            window = window_of()
+            if window is not None and window.closing:
+                continue            # no answer: showing the closed window again would cancel the end of the program
+            socket.write(b"ok")
+            socket.flush()
+            if window is not None:
+                window.bring_to_front()
+
+    server.newConnection.connect(connected)
+    server.listen(name)
+    return server
+
+
+def leave_app_folder():
+    """Every program inherits the folder JazAI runs in, and Ollama stays open after JazAI closes.
+    In the app folder it would keep Windows from replacing that folder during an update."""
+    try:
+        APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        os.chdir(APP_DATA_DIR)
+    except OSError as error:
+        print("Could not change to the data folder:", error)
+
+
+def main():
+    # While another thread works out the brain map, every drawing step waits this long for its turn. With Python's
+    # usual 5 ms, one repaint took up to 0.8 s with 300 memories and 2.7 s with 1000.
+    sys.setswitchinterval(0.001)
+    leave_app_folder()
+    local_traffic.keep_local()          # before anything connects or is started
+    app = QApplication(sys.argv)
+    name = instance_name()
+    if show_running_instance(name):
+        return
+    opened = []
+    server = listen_for_second_start(name, lambda: opened[0] if opened else None)
+    try:
+        window = JazAIWindow(start_services=start_required_services)
+    except Exception as error:          # there is no console to show it on
+        QMessageBox.critical(None, "JazAI could not start", str(error) or type(error).__name__)
+        sys.exit(1)
+    opened.append(window)
+    # Not only when the last window closes: a message that a task still shows after this one would keep JazAI running.
+    window.closed.connect(lambda: app.exit(0))
+    window.show()
+    code = app.exec()
+    leave(window, code)
 
 
 if __name__ == "__main__":
-    start_required_services()
-
-    app = QApplication(sys.argv)
-    window = JazAIWindow()
-    window.show()
-
-    sys.exit(app.exec())
-
-
+    main()

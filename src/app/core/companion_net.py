@@ -90,7 +90,7 @@ def tailscale_status(run: Callable = subprocess.run, exe: Optional[str] = "", ti
     if not exe:
         return {"installed": False, "running": False, "name": "", "ips": [], "note": "Tailscale is not installed on this computer."}
     try:
-        result = run([exe, "status", "--json"], capture_output=True, text=True, timeout=timeout,
+        result = run([exe, "status", "--json"], capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         data = json.loads(result.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError):

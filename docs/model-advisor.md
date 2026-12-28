@@ -15,7 +15,8 @@ The choice is saved in `%LOCALAPPDATA%\JazAI\config\model.json`. The first time,
 
 **Restart the memory service after switching.** The Hindsight memory service reads the model name when it
 starts, so it keeps using the old model until it restarts. Until then, two models may take turns in memory,
-which is slower. Restart your computer, or end `hindsight-api.exe` in Task Manager and open JazAI again.
+which is slower. Close JazAI and open it again. If the memory service was started outside JazAI, end
+`hindsight-api.exe` in Task Manager first.
 
 ## From the command line
 

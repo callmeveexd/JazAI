@@ -1,3 +1,4 @@
+import os
 import unittest
 
 from app.core import teardown as t
@@ -163,6 +164,22 @@ class AnalysisTests(unittest.TestCase):
         text = t.report(t.analyze(self.page(evil)))
         self.assertTrue(text.startswith("Teardown of igloo.inc:"))
         self.assertLessEqual(len(t.analyze(self.page(b"<title>" + b"a" * 1000 + b"</title>"))["title"]), 160)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "uses a forked process as the stopwatch")
+    def test_odd_pages_cannot_freeze_the_program(self):
+        # Each search holds Python's global lock, so a page that makes one search slow would freeze the whole window.
+        import multiprocessing
+        for unit in ("flex items-center ", "<title>", '<meta name="description" ', "<script>", "<"):
+            html = '<div class="' + (unit * 200000)[:400000]
+            page = t.Page("https://example.com/", 200, {}, html, 0.1, len(html))
+            process = multiprocessing.get_context("fork").Process(target=lambda: t.report(t.analyze(page)))
+            process.start()
+            process.join(20)
+            slow = process.is_alive()
+            if slow:
+                process.kill()
+                process.join()
+            self.assertFalse(slow, unit)
 
     def test_teardown_end_to_end(self):
         text = t.teardown("https://igloo.inc/", lambda u: FakeResponse(200, body=PAGE), public)

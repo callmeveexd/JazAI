@@ -60,8 +60,8 @@ def main():
             text = re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
             if len(text) < 80:
                 continue
-            print(json.dumps({"path": entry.path, "title": entry.title, "text": text[:250000]},
-                             ensure_ascii=False), flush=True)
+            # Plain ASCII JSON: on Windows a pipe uses the old code page, which cannot hold every letter.
+            print(json.dumps({"path": entry.path, "title": entry.title, "text": text[:250000]}), flush=True)
             count += 1
         print("Extracted %d HTML entries." % count, file=sys.stderr)
         return 0

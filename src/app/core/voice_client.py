@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -21,6 +22,7 @@ BASE = "http://127.0.0.1:%d" % PORT
 _TIMEOUT = 5
 DEFAULT_VOICE = "bf_emma"
 MODEL_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+PORT_IN_USE = 3     # exit code of a helper that found another one on the port
 
 # Same list as voice/jazai_voice_helper.py (a test keeps them equal). Stock Kokoro voices that speak English: (id, name, accent, gender). The first one is the default.
 VOICES = (
@@ -100,7 +102,14 @@ def save_settings(settings: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(merged, indent=4), encoding="utf-8")
-    temporary.replace(path)
+    for left in range(4, -1, -1):
+        try:
+            temporary.replace(path)
+            break
+        except PermissionError:   # a virus scanner can hold the file for a moment
+            if not left:
+                raise
+            time.sleep(0.05)
 
 
 def installed() -> bool:
@@ -116,16 +125,34 @@ def models_ready() -> bool:
 def _headers() -> dict:
     try:
         token = token_file().read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, ValueError):
         raise VoiceError("Voice has not been set up yet.")
     return {"X-JazAI-Token": token}
 
 
-def _call(method: str, path: str, body: dict | None = None, timeout: float = _TIMEOUT) -> dict:
-    try:
-        response = requests.request(method, BASE + path, json=body, headers=_headers(), timeout=timeout)
-    except requests.RequestException:
-        raise VoiceError("The voice helper is not running.")
+def _http(method: str, url: str, **options):
+    """A request that never goes through the PC's proxy: the helper is on this computer, and the
+    token and the sound must stay here."""
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.request(method, url, **options)
+
+
+def _call(method: str, path: str, body: dict | None = None, timeout: float = _TIMEOUT, restart: bool = False) -> dict:
+    """`restart`: if the helper is gone (it crashed, or belonged to a JazAI window that was closed), start it again."""
+    # UTF-8, not \uXXXX: a long reply in another alphabet must stay under the helper's size limit
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
+    while True:
+        headers = dict(_headers(), **{"Content-Type": "application/json"})
+        try:
+            response = _http(method, BASE + path, data=data, headers=headers, timeout=timeout)
+            break
+        except requests.ConnectionError:
+            if not (restart and _started and start_helper(_register)):
+                raise VoiceError("The voice helper is not running.")
+            restart = False
+        except requests.RequestException:
+            raise VoiceError("The voice helper is not running.")
     try:
         data = response.json()
     except ValueError:
@@ -137,30 +164,52 @@ def _call(method: str, path: str, body: dict | None = None, timeout: float = _TI
 
 def available() -> bool:
     try:
-        return requests.get(BASE + "/health", timeout=1.5).ok
+        response = _http("GET", BASE + "/health", timeout=1.5)
+        # another program could be using this port: never send it the token
+        return response.ok and response.headers.get("Server", "").startswith("JazAIVoice")
     except requests.RequestException:
         return False
 
 
-def start_helper(register=None, wait: float = 20.0) -> bool:
+_start_lock = threading.Lock()
+_started = False
+_register = None
+
+
+def start_helper(register=None, wait: float = 60.0) -> bool:
     """Start the helper if voice is installed and it is not already running.
     `register(process)` lets the app remember it so it can be stopped on exit."""
+    global _started, _register
+    with _start_lock:
+        _register = register
+        ok = _start_helper(register, wait)
+        _started = _started or ok
+        return ok
+
+
+def _start_helper(register, wait) -> bool:
     if available():
         return True
     if not installed():
         return False
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        process = subprocess.Popen([str(voice_python()), str(helper_script()), "--voice", load_settings()["voice"]],
-                                   creationflags=flags)
+        process = subprocess.Popen([str(voice_python()), str(helper_script()), "--parent", str(os.getpid()),
+                                    "--voice", load_settings()["voice"]], creationflags=flags, cwd=str(local_dir()))
     except OSError:
         return False
     if register:
         register(process)
-    deadline = time.time() + wait
-    while time.time() < deadline:
+    started = time.monotonic()
+    deadline = started + wait
+    while time.monotonic() < deadline:
+        ended = process.poll()
         if available():
             return True
+        if ended == PORT_IN_USE:   # another window may be starting its helper at this moment
+            deadline = min(deadline, started + 20)
+        elif ended is not None:    # it failed to start: waiting longer does not help
+            return False
         time.sleep(0.5)
     return False
 
@@ -169,7 +218,7 @@ def speak(text: str, voice: str | None = None) -> None:
     body = {"text": text[:4000]}
     if voice:
         body["voice"] = voice
-    _call("POST", "/speak", body)
+    _call("POST", "/speak", body, restart=True)
 
 
 def set_voice(voice: str) -> None:
@@ -182,7 +231,8 @@ def stop_speaking() -> None:
 
 
 def start_listening() -> None:
-    _call("POST", "/record/start", {})
+    # opening a Bluetooth microphone can take several seconds
+    _call("POST", "/record/start", {}, timeout=15, restart=True)
 
 
 def stop_listening() -> str:

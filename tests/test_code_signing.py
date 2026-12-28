@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import io
 import json
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -88,6 +90,59 @@ class FetchTests(unittest.TestCase):
         for name in fetch_components.NAMES:
             self.assertTrue(lock[name]["url"].startswith(fetch_components.ALLOWED), name)
             self.assertRegex(lock[name]["sha256"], r"^[0-9a-f]{64}$")
+
+
+class BuildPartsTests(unittest.TestCase):
+    """tools/build_installer.ps1 gets its parts with collect(): OneDrive may refuse to hand over a file it keeps in the cloud."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.out, self.old = Path(self._dir.name) / "out", Path(self._dir.name) / "old"
+        self.out.mkdir()
+        self.old.mkdir()
+        github = "https://github.com/callmeveexd/JazAI/releases/download/v9.9.9/"
+        self.lock = {"app": {"url": github + "a.zip", "file": "a.zip", "sha256": hashlib.sha256(b"app").hexdigest()},
+                     "ollama_cpu": {"file": "o.zip", "sha256": hashlib.sha256(b"ollama").hexdigest()}}
+        self.taken = []
+
+    def collect(self, opener):
+        def take(entries, out, opener):
+            self.taken = [e["file"] for e in entries]
+        with mock.patch.object(fetch_components, "take_from_setup", take), contextlib.redirect_stdout(io.StringIO()) as said:
+            fetch_components.collect(self.lock, self.out, self.old, opener)
+        return said.getvalue()
+
+    def test_readable_parts_are_copied_and_nothing_is_downloaded(self):
+        (self.old / "a.zip").write_bytes(b"app")
+        (self.old / "o.zip").write_bytes(b"ollama")
+        self.collect(opener_for(b"must not be used"))
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["a.zip", "o.zip"])
+        self.assertEqual(self.taken, [])
+
+    def test_a_cloud_only_part_is_fetched_again(self):
+        (self.old / "a.zip").write_bytes(b"app")
+        (self.old / "o.zip").write_bytes(b"ollama")
+        real = open
+
+        def cloud(path, *a, **k):
+            if Path(path).parent == self.old:
+                raise OSError(22, "The cloud operation was not completed before the time-out period expired")
+            return real(path, *a, **k)
+        with mock.patch.object(fetch_components, "open", cloud, create=True):
+            said = self.collect(opener_for(b"app"))
+        self.assertIn("only in the cloud", said)
+        self.assertEqual((self.out / "a.zip").read_bytes(), b"app")
+        self.assertEqual(self.taken, ["o.zip"])
+
+    def test_a_wrong_copy_is_not_used_and_no_internet_stops_the_build(self):
+        (self.old / "a.zip").write_bytes(b"something else")
+
+        def offline(*a, **k):
+            raise OSError("getaddrinfo failed")
+        with self.assertRaisesRegex(SystemExit, "internet"):
+            self.collect(offline)
+        self.assertEqual(list(self.out.iterdir()), [])
 
 
 class ChangelogTests(unittest.TestCase):

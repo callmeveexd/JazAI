@@ -6,6 +6,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import requests
@@ -25,6 +27,26 @@ class KnowledgeLibrary:
     def __init__(self, db_path=DB):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # The library is an extra: a damaged or locked file must not stop JazAI from opening.
+        try:
+            self._create_tables()
+        except sqlite3.OperationalError as error:
+            print("Knowledge Library is not available:", error)
+        except sqlite3.DatabaseError as error:
+            print("Knowledge Library file is damaged:", error)
+            try:
+                self._set_aside()
+                self._create_tables()
+            except (OSError, sqlite3.Error) as problem:
+                print("Knowledge Library is not available:", problem)
+    def _set_aside(self):
+        # Kept under another name, never deleted, so it can still be rescued.
+        stamp = time.strftime(".damaged-%Y%m%d-%H%M%S")
+        for ending in ("", "-wal", "-shm"):
+            path = Path(str(self.db_path) + ending)
+            if path.exists():
+                path.rename(str(self.db_path) + stamp + ending)
+    def _create_tables(self):
         with self._session() as db:
             db.executescript('''
             PRAGMA journal_mode=WAL;
@@ -74,7 +96,7 @@ class KnowledgeLibrary:
                        (source_id,external_id,(title or external_id or "Untitled")[:500],content))
         return True
     def search(self, query, limit=10):
-        words = re.findall(r"[A-Za-z0-9_]{2,}", query or "")
+        words = re.findall(r"\w{2,}", query or "")
         if not words: return []
         expr = " OR ".join('"' + w.replace('"','""') + '"' for w in words[:12])
         with self._session() as db:
@@ -108,8 +130,10 @@ class KnowledgeLibrary:
         if not archive.is_file() or archive.suffix.lower()!=".zim":
             raise ValueError("Select an existing .zim archive.")
         helper=Path(__file__).with_name("zim_helper.py")
+        errors=tempfile.TemporaryFile()    # a pipe that nobody reads yet would fill up and stop the helper
         proc=subprocess.Popen([sys.executable,str(helper),"--archive",str(archive),"--limit",str(limit)],
-          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding="utf-8",errors="replace")
+          stdout=subprocess.PIPE,stderr=errors,text=True,encoding="utf-8",errors="replace",
+          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         sid=self.add_source("kiwix-zim",archive.stem,str(archive),
           "See archive metadata; source-specific license applies",
           "Retain the archive's original attribution and license notices.")
@@ -120,16 +144,25 @@ class KnowledgeLibrary:
                     item=__import__("json").loads(line)
                     if self.add_document(sid,item.get("path",""),item.get("title",""),item.get("text","")):
                         count+=1
-            err=proc.stderr.read()
             code=proc.wait()
+            errors.seek(0)
+            err=errors.read().decode("utf-8","replace")
             if code: raise RuntimeError(err[-2500:] or f"ZIM helper exit code {code}")
         except Exception:
             proc.kill()
             raise
+        finally:
+            proc.stdout.close()
+            proc.wait()
+            errors.close()
         return count
     def stats(self):
-        with self._session() as db:
-            return {"documents":db.execute("SELECT count(*) FROM documents").fetchone()[0],
-                    "sources":db.execute("SELECT count(*) FROM sources").fetchone()[0],
-                    "database":str(self.db_path)}
+        try:
+            with self._session() as db:
+                return {"documents":db.execute("SELECT count(*) FROM documents").fetchone()[0],
+                        "sources":db.execute("SELECT count(*) FROM sources").fetchone()[0],
+                        "database":str(self.db_path)}
+        except sqlite3.Error as error:
+            print("Knowledge Library could not be read:", error)
+            return {"documents":0,"sources":0,"database":str(self.db_path)}
     def close(self): pass

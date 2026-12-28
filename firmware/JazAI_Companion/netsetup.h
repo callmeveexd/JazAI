@@ -212,7 +212,7 @@ void openSettings() {
   settingsOpen = true;
   pageTouchedAt = millis();
   pageScroll = 0; pagePressed = -1; forgetArmed = false; netDirty = false;
-  listening = false;
+  if (listening) { listening = false; face = FACE_IDLE; wsText("{\"type\":\"stop\"}"); }      // otherwise the face would go on listening
   wakeScreen();
 }
 
@@ -344,6 +344,9 @@ void doAction(PageHit h, int stride = 1) {
   }
 }
 
+// Only numbers repeat while + or - is held. The other steppers save each step at once, which would wear the flash.
+static bool repeats(uint8_t action) { return action == ACT_PORT_DOWN || action == ACT_VOL_DOWN || action == ACT_BRIGHT_DOWN; }
+
 // Call every pass of loop(). Handles the gear, taps and drags on the page.
 void settingsTick(uint32_t now) {
   static bool wasDimmed = false;
@@ -379,7 +382,7 @@ void settingsTick(uint32_t now) {
     default: break;
   }
   // holding the + or - of a stepper repeats it, faster the longer you hold
-  if (gesture.down && !gesture.dragging && pagePressed >= 0 && pageRows[pagePressed].kind == ROW_STEPPER && now - holdStart > 750) {
+  if (gesture.down && !gesture.dragging && pagePressed >= 0 && repeats(pageRows[pagePressed].action) && now - holdStart > 750) {
     uint32_t gap = (now - holdStart > 2500) ? 50 : 140;
     if (now - lastRepeat > gap) {
       lastRepeat = now;
@@ -480,8 +483,17 @@ static void portalSave() {
   ESP.restart();
 }
 
+uint32_t portalUsedAt = 0;
+
+// The setup page was opened on a board that already works and then forgotten: go back to work.
+void portalTick(uint32_t now) {
+  if (!usedCount(nets, MAX_NETS) || WiFi.softAPgetStationNum() > 0) portalUsedAt = now;
+  else if ((int32_t)(now - portalUsedAt) > PORTAL_CLOSE_MS) ESP.restart();
+}
+
 void startPortal() {
   mode = MODE_PORTAL;
+  portalUsedAt = millis();
   settingsOpen = false;
   wsDrop();
   uint8_t mac[6];

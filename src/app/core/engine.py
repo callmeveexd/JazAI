@@ -1,5 +1,6 @@
-﻿import re
-from concurrent.futures import ThreadPoolExecutor
+﻿import asyncio
+import re
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 import requests
 from aiohttp import ClientResponseError
@@ -11,6 +12,9 @@ from app.core import memory_profile
 
 MAX_CONVERSATION_MESSAGES = 20
 REPLY_TIMEOUT_SECONDS = 300
+# Looking something up needs no language model, so a reply never waits longer than this for it.
+MEMORY_LOOKUP_TIMEOUT_SECONDS = 45
+MEMORY_CLOSE_SECONDS = 5
 
 
 class _ThreadBoundMemory:
@@ -27,7 +31,15 @@ class _ThreadBoundMemory:
             max_workers=1,
             thread_name_prefix="jazai-memory"
         )
-        self._client = self._worker.submit(factory).result()
+        self._loop = None
+        self._client = self._worker.submit(self._start, factory).result()
+
+    def _start(self, factory):
+        # The client uses this thread's event loop. Owning it lets close() stop a
+        # call that is still waiting, instead of holding the program open.
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        return factory()
 
     def __getattr__(self, name):
         attribute = getattr(self._client, name)
@@ -36,15 +48,44 @@ class _ThreadBoundMemory:
             return attribute
 
         def call(*args, **kwargs):
-            return self._worker.submit(attribute, *args, **kwargs).result()
+            try:
+                return self._worker.submit(attribute, *args, **kwargs).result()
+            except (asyncio.CancelledError, CancelledError) as error:
+                raise ConnectionError("The memory connection was closed.") from error
 
         return call
 
-    def close(self):
+    def _cancel_waiting_call(self):
+        for task in asyncio.all_tasks(self._loop):
+            task.cancel()
+
+    def _finish(self):
         try:
-            self._worker.submit(self._client.close).result(timeout=20)
+            self._client.close()
         finally:
-            self._worker.shutdown(wait=False)
+            asyncio.set_event_loop(None)
+            self._loop.close()
+
+    def close(self):
+        finished = self._worker.submit(self._finish)
+        self._worker.shutdown(wait=False)
+        try:
+            finished.result(timeout=MEMORY_CLOSE_SECONDS)
+        except TimeoutError:
+            # Something is still waiting for the memory service: stop it, then close.
+            self._loop.call_soon_threadsafe(self._cancel_waiting_call)
+            try:
+                finished.result(timeout=MEMORY_CLOSE_SECONDS)
+            except (asyncio.CancelledError, CancelledError):
+                pass
+
+
+def _ollama_error(response):
+    """The reason Ollama gives, such as "model 'x' not found" or not enough memory."""
+    try:
+        return str(response.json()["error"])[:300]
+    except (ValueError, KeyError, TypeError):
+        return ""
 
 
 class JazAIEngine:
@@ -83,6 +124,15 @@ class JazAIEngine:
             lambda: Hindsight(
                 base_url=self.hindsight_url,
                 timeout=300
+            )
+        )
+
+        # Lookups have their own connection and a short limit, so a reply is never
+        # held up by a memory that is still being saved or by a service that hangs.
+        self.lookup = _ThreadBoundMemory(
+            lambda: Hindsight(
+                base_url=self.hindsight_url,
+                timeout=MEMORY_LOOKUP_TIMEOUT_SECONDS
             )
         )
 
@@ -125,6 +175,10 @@ PERSONALITY:
 You are JazAI, a personal AI assistant.
 """
 
+    def _lookup(self):
+
+        return getattr(self, "lookup", None) or self.memory
+
     def initialize_memory_bank(self):
 
         if self.memory_initialized:
@@ -132,7 +186,7 @@ You are JazAI, a personal AI assistant.
 
         try:
 
-            self.memory.get_bank_config(
+            self._lookup().get_bank_config(
                 bank_id=self.bank_id
             )
 
@@ -150,7 +204,7 @@ You are JazAI, a personal AI assistant.
                 raise
 
         # Create only this installation's own bank.
-        self.memory.create_bank(
+        self._lookup().create_bank(
             bank_id=self.bank_id,
             reflect_mission=memory_profile.REFLECT_MISSION,
             retain_mission=memory_profile.RETAIN_MISSION,
@@ -158,7 +212,7 @@ You are JazAI, a personal AI assistant.
         )
 
         # Verify the bank exists before enabling memory access.
-        self.memory.get_bank_config(
+        self._lookup().get_bank_config(
             bank_id=self.bank_id
         )
 
@@ -181,7 +235,7 @@ You are JazAI, a personal AI assistant.
         self.profile_applied = True
 
         try:
-            changed = memory_profile.apply_profile(self.memory, self.bank_id)
+            changed = memory_profile.apply_profile(self._lookup(), self.bank_id)
             if changed:
                 print("Memory profile applied:", ", ".join(changed))
         except Exception as error:
@@ -209,7 +263,7 @@ You are JazAI, a personal AI assistant.
 
             self.initialize_memory_bank()
 
-            result = self.memory.recall(
+            result = self._lookup().recall(
                 bank_id=self.bank_id,
                 query="JazAI memory system health check",
                 budget="low",
@@ -230,7 +284,7 @@ You are JazAI, a personal AI assistant.
 
             self.initialize_memory_bank()
 
-            result = self.memory.recall(
+            result = self._lookup().recall(
                 bank_id=self.bank_id,
                 query=message,
                 budget="low",
@@ -267,7 +321,10 @@ You are JazAI, a personal AI assistant.
                 content=memory_profile.event_text(user_message, when, scope),
                 context=memory_profile.event_context(scope),
                 timestamp=when,
-                tags=memory_profile.scope_tags(scope)
+                tags=memory_profile.scope_tags(scope),
+                # The service queues it and works out the facts by itself. Waiting
+                # here would hold back the answer until a second model run is done.
+                retain_async=True
             )
 
             return True
@@ -278,7 +335,9 @@ You are JazAI, a personal AI assistant.
 
             return False
 
-    def respond(self, user_message):
+    def respond(self, user_message, on_answer=None):
+        """Returns the answer. on_answer gets it earlier, before the message is saved: a memory service
+        that hangs can hold the saving up for minutes."""
 
         if not isinstance(user_message, str) or not user_message.strip():
             raise ValueError("Please enter a non-empty message.")
@@ -340,10 +399,33 @@ You are JazAI, a personal AI assistant.
                 "this computer. Pick a smaller one in Settings > Model, then restart JazAI."
                 % (self.model, REPLY_TIMEOUT_SECONDS // 60)
             ) from error
+        except (requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError) as error:
+            raise RuntimeError(
+                "JazAI could not reach the AI service (Ollama), or it stopped while answering. "
+                "Wait a moment and try again. If it keeps happening, restart JazAI."
+            ) from error
 
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.exceptions.HTTPError as error:
+            raise RuntimeError(
+                "The AI model (%s) could not answer: %s"
+                % (self.model, _ollama_error(response) or error)
+            ) from error
 
-        answer = response.json()["message"]["content"]
+        try:
+            answer = response.json()["message"]["content"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise RuntimeError(
+                "The AI model (%s) sent a reply JazAI could not read. Please try again."
+                % self.model
+            ) from error
+
+        if not isinstance(answer, str) or not answer.strip():
+            raise RuntimeError(
+                "The AI model (%s) sent an empty reply. Please try again." % self.model
+            )
 
         self.conversation.append({
             "role": "user",
@@ -359,6 +441,9 @@ You are JazAI, a personal AI assistant.
             -MAX_CONVERSATION_MESSAGES:
         ]
 
+        if on_answer is not None:
+            on_answer(answer)
+
         # Explicit storage is allowed only when unlocked.
         if self.observation_enabled:
             self.remember(user_message)
@@ -372,9 +457,11 @@ You are JazAI, a personal AI assistant.
     def close(self):
 
         try:
-            self.memory.close()
-        except Exception as error:
-            print("Memory connection did not close cleanly:", error)
+            for connection in (self._lookup(), self.memory):
+                try:
+                    connection.close()
+                except Exception as error:
+                    print("Memory connection did not close cleanly:", repr(error))
         finally:
             self.knowledge.close()
 

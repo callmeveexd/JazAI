@@ -1,12 +1,16 @@
 import copy
 import os
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from app.ui import companion_network_panel as panel
 except Exception:
@@ -77,9 +81,56 @@ class Panel(unittest.TestCase):
         p.remote_port_box.setValue(3920)                         # same as the main port: ignored
         self.assertEqual(self.store["remote_port"], 4100)
 
+    def click_and_wait(self, p):
+        p.check_button.click()
+        for _ in range(3000):
+            self.app.processEvents()
+            if p.check_button.isEnabled():
+                return
+            time.sleep(0.01)
+        self.fail("no answer")
+
+    def test_a_slow_lookup_does_not_freeze_the_window(self):
+        gate = threading.Event()
+        p = self.make(tailscale=lambda: gate.wait(30) and {"note": "Tailscale is connected."})
+        began = time.time()
+        p.check_button.click()
+        self.assertLess(time.time() - began, 10)
+        gate.set()
+        for _ in range(3000):
+            self.app.processEvents()
+            if "connected" in p.addresses_view.toPlainText():
+                break
+            time.sleep(0.01)
+        self.assertIn("Tailscale is connected.", p.addresses_view.toPlainText())
+
+    def test_a_locked_settings_file_is_reported(self):
+        p = self.make()
+
+        def locked(settings):
+            raise PermissionError(13, "Access is denied")
+        p._save = locked
+        p.port_box.setValue(4001)
+        p.apply_port()
+        self.assertIn("Could not save", p.port_status.text())
+        p.remote_toggled(True)
+        p.remote_port_changed(4100)
+        self.assertEqual(self.changes, [])
+
+    def test_typing_a_tunnel_port_restarts_the_link_once(self):
+        p = self.make()
+        p.remote_box.setChecked(True)
+        self.changes.clear()
+        edit = p.remote_port_box.lineEdit()
+        edit.selectAll()
+        QTest.keyClicks(edit, "39215")
+        self.assertEqual(self.changes, [])
+        QTest.keyClick(edit, Qt.Key_Return)
+        self.assertEqual((self.changes, self.store["remote_port"]), ([1], 39215))
+
     def test_addresses_list(self):
         p = self.make()
-        p.check_button.click()
+        self.click_and_wait(p)
         text = p.addresses_view.toPlainText()
         self.assertIn("192.168.1.9  (your home network)", text)
         self.assertIn("192.168.137.1", text)
@@ -87,7 +138,7 @@ class Panel(unittest.TestCase):
 
     def test_addresses_when_tailscale_is_missing(self):
         p = self.make(tailscale=lambda: {"installed": False, "running": False, "name": "", "ips": [], "note": "Tailscale is not installed on this computer."})
-        p.check_button.click()
+        self.click_and_wait(p)
         self.assertIn("not installed", p.addresses_view.toPlainText())
 
     def test_the_panel_never_runs_anything(self):

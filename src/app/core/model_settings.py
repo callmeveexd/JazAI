@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import requests
@@ -22,6 +23,18 @@ _TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 def config_file() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "JazAI" / "config" / "model.json"
+
+
+def replace_file(temporary: Path, path: Path) -> None:
+    """Put a new settings file in place. Windows refuses for a moment while an antivirus reads the old one."""
+    for attempt in range(10):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.1)
 
 
 def valid_tag(tag) -> bool:
@@ -55,7 +68,7 @@ def save_model(tag: str, previous: str | None = None) -> None:
         json.dumps({"model": tag, "previous": previous if valid_tag(previous) else None}, indent=4),
         encoding="utf-8",
     )
-    temporary.replace(path)
+    replace_file(temporary, path)
 
 
 # ------------------------------------------------------------------ Ollama

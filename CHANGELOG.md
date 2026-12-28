@@ -6,6 +6,24 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-28
+
+A stability release: 0.1.10 and 0.1.11 were searched for anything that could crash, freeze or lose data. Almost every fix below is for a problem that was in both. The fixes were tested on Linux with Windows behaviour simulated; the companion firmware was tested in an emulator, not on a real board.
+
+**Updating from 0.1.10 or 0.1.11:** quit Ollama first (its tray icon, or end `ollama.exe` in Task Manager). If JazAI itself had started Ollama, Windows keeps the old program folder in use and the update puts the old version back. Running `JazAI-Setup-0.1.12.exe` with JazAI closed works too and keeps your data. From 0.1.12 on this is no longer needed.
+
+- **Opening and closing.** The window opens at once while Ollama and the memory service start; a message you type early is answered when they are ready. Closing during an answer no longer freezes the window, and closing while the brain map or a model was loading no longer crashes. Starting JazAI twice shows the window that is already open.
+- **No more frozen window** while the brain map is drawn, memories are copied, a calendar is read, Kiwix is searched, a ZIM file is imported or services are checked.
+- **Your data is safer.** Reminders, calendar links, companion pairings and other settings are no longer replaced by an empty file when their file is busy or damaged; a damaged file is kept next to the new one as `.damaged`. A damaged Knowledge Library or personality file no longer stops JazAI from opening.
+- **Memory.** Saving a memory no longer holds back the answer, and a memory service that hangs can no longer hold up a reply or closing for minutes.
+- **Voice.** Stop and Hold to talk during speech no longer lock up the voice helper. It works with Windows user names such as José, starts without asking the internet, turns the microphone off after 30 seconds if JazAI has gone, ends together with JazAI, is started again if it crashes, and copes with headsets being plugged in and out.
+- **Proxies.** With a proxy server set in Windows, JazAI still reaches its own services on this computer, and voice data never goes through the proxy.
+- **Companion link on the PC.** Switching it off or closing JazAI is quick with a device connected, one failed connection can no longer switch the link off unnoticed, very long answers no longer disconnect the device, **Forget all devices** cuts off connected devices at once, and a question asked while JazAI speaks is no longer lost.
+- **Companion firmware.** The screen, touch and buttons keep working while JazAI speaks. A PC that went to sleep is noticed within 45 seconds. The screen no longer stays black for seconds after a touch while the PC is off. Long answers over the phone path no longer stall. A board whose display cannot start no longer restarts for ever. To reset a board, hold BOOT when "JazAI" appears after power-on (holding it while plugging in starts the chip's flashing mode instead). A setup page that was opened and forgotten closes after 10 minutes if the board already has a saved network. **Boards need the new firmware for these.**
+- **Updates and setup.** An update that fails puts the old version back and reopens it, at every step that was tested. Setup works with names such as Jürgen and O'Brien, Repair no longer breaks JazAI's Python environment and finishes a voice setup that is only partly there, an older installation is upgraded by a newer setup file, and Setup does not replace JazAI while it is open.
+- **Calendar.** One odd event no longer hides a whole calendar, and some repeating events that were missing are shown.
+- **Python versions are unchanged** (3.14.11 for JazAI, 3.13.17 for voice). They are the newest ones that have a Windows installer and work with every package JazAI needs.
+
 ## [0.1.11] - 2026-12-26
 
 - **JazAI on a watch.** The companion firmware now also builds for the Waveshare ESP32-S3-Touch-AMOLED-2.06 watch (410 x 502 screen). Both touch chips that Waveshare ships in it are recognised, the PWR button shows the next screen, and on battery the screen switches off after a minute. The build workflow makes one file for each board. Built and run in an emulator, not yet tested on a real watch.
