@@ -100,6 +100,25 @@ class WithAPc(unittest.TestCase):
         self.assertEqual(self.pc.asked, [])
 
 
+class HangsUp(unittest.TestCase):
+    def test_a_pc_that_hangs_up_before_the_question_counts_as_off(self):
+        ws = mock.MagicMock()
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        async def closed():
+            return mock.Mock(type=pclink.aiohttp.WSMsgType.CLOSED)
+
+        ws.send_str, ws.receive = nothing, closed
+        session = mock.MagicMock()
+        session.__aenter__.return_value = session
+        session.ws_connect.return_value.__aenter__.return_value = ws
+        with mock.patch.object(pclink.aiohttp, "ClientSession", return_value=session):
+            with self.assertRaises(pclink.PcOffline):
+                pclink.say("127.0.0.1", 3920, "token", "hi")
+
+
 class Settings(unittest.TestCase):
     def test_model_follows_the_memory(self):
         self.assertEqual((config.default_model(3.7), config.default_model(7.8)), ("qwen3.5:0.8b", "qwen3.5:2b"))

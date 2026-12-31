@@ -89,7 +89,7 @@ Free code signing for the Windows installer is provided by [SignPath.io](https:/
 None of these is finished.
 
 - [ ] **Test the companion firmware on real hardware** (both boards).
-- [ ] **Finish Linux and macOS.** Early versions are included (an install script for each, the right folders and commands for each system, and automated tests on Windows, Linux and macOS). Still open: trying them on real desktops, speech (voice) setup, a bundled Ollama, and a signed macOS app.
+- [ ] **Finish Linux and macOS.** Early versions are included (an install script for each, the right folders and commands for each system, and automated tests). Still open: trying them on real desktops, speech (voice) setup, a bundled Ollama, and a signed macOS app.
 - [ ] **Code-signed installer**, so Windows SmartScreen stops warning. Free signing has been applied for (see Code signing policy).
 
 ## For developers

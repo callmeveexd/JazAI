@@ -82,6 +82,7 @@ def lead(text: str, limit: int = SUMMARY_CHARS) -> str:
 class Outcome:
     text: str                   # what JazAI says
     page: object = None         # the PageText that was read (so "save that" can keep it)
+    needs_host: str = ""        # a website to ask about before trying again
 
 
 def _source_line(page) -> str:
@@ -122,6 +123,8 @@ def run_safe(request: Request, fetcher) -> Outcome:
     """run(), but every failure becomes a plain sentence (the worker thread must never show raw error text)."""
     try:
         return run(request, fetcher)
+    except wr.NeedsApproval as error:
+        return Outcome(str(error), needs_host=error.host)
     except wr.WebError as error:
         return Outcome(str(error) or "I could not look that up.")
     except Exception:

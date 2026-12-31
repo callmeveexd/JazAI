@@ -20,20 +20,26 @@ sudo apt-get install -y python3-venv curl
 say "Copying JazAI Raz to $DEST"
 mkdir -p "$DEST/src/app"
 if [ "$HERE" != "$DEST" ]; then
+  # Both are copied in full before either replaces what is there, so a failed copy leaves Raz as it was.
+  rm -rf "$DEST/jazai_raz.new" "$DEST/src/app/core.new"
+  cp -r "$HERE/jazai_raz" "$DEST/jazai_raz.new"
+  cp -r "$SRC/app/core" "$DEST/src/app/core.new"
   rm -rf "$DEST/jazai_raz" "$DEST/src/app/core"
-  cp -r "$HERE/jazai_raz" "$DEST/jazai_raz"
-  cp -r "$SRC/app/core" "$DEST/src/app/core"
+  mv "$DEST/jazai_raz.new" "$DEST/jazai_raz"
+  mv "$DEST/src/app/core.new" "$DEST/src/app/core"
 fi
 python3 -m venv "$DEST/venv"
 "$DEST/venv/bin/pip" install --upgrade aiohttp==3.14.5 requests==2.34.2
 
 say "The model for when your PC is off"
 if ! command -v ollama >/dev/null 2>&1; then
-  read -r -p "Ollama is not installed. Download and run its official installer from https://ollama.com/install.sh? [y/N] " yes
-  [ "${yes,,}" = "y" ] && curl -fsSL https://ollama.com/install.sh | sh
+  read -r -p "Ollama is not installed. Download and run its official installer from https://ollama.com/install.sh? [y/N] " yes || yes=""
+  if [ "${yes,,}" = "y" ]; then
+    curl -fsSL https://ollama.com/install.sh | sh || echo "Ollama's installer did not finish."
+  fi
 fi
 if command -v ollama >/dev/null 2>&1; then
-  ollama pull "$MODEL"
+  ollama pull "$MODEL" || echo "The model was not downloaded. Later, run: ollama pull $MODEL"
 else
   echo "Skipped. Without Ollama, Raz only answers while your PC is on."
 fi
@@ -64,6 +70,7 @@ WantedBy=multi-user.target
 UNIT
 printf '#!/bin/sh\ncd "%s" && exec "%s/venv/bin/python" -m jazai_raz "$@"\n' "$DEST" "$DEST" | sudo tee /usr/local/bin/jazai-raz >/dev/null
 sudo chmod 755 /usr/local/bin/jazai-raz
+jazai-raz key >/dev/null      # made before the service starts, so the two cannot each make their own
 sudo systemctl daemon-reload
 sudo systemctl enable jazai-raz
 sudo systemctl restart jazai-raz

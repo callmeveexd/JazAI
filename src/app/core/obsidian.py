@@ -251,6 +251,8 @@ def import_vault(library, vault, exclude=DEFAULT_EXCLUDE, seen=None, progress=No
         try:
             raw = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
+            if relative in seen:                       # keep what was imported before
+                now_seen[relative] = seen[relative]
             continue                                   # unreadable right now; try again next time
         if raw.lstrip("\ufeff").startswith("---\ncreated_by: JazAI\n"):
             continue                                   # JazAI's own note, not yours
@@ -291,9 +293,17 @@ def sync(library, progress=None):
     if not settings["vault"]:
         return None
     stats, seen = import_vault(library, settings["vault"], settings["exclude"], settings["seen"], progress)
-    settings["seen"] = seen
-    settings["last_sync"] = time.time()
-    save_settings(settings)
+    # Reading takes a while, and the settings can change meanwhile: never write the old ones back over them.
+    latest = load_settings()
+    if latest["vault"] != settings["vault"]:           # removed or switched: what was just read must go
+        forget_vault(library)
+        latest.update({"seen": {}, "last_sync": 0})
+        save_settings(latest)
+        return None
+    latest["seen"] = seen
+    # skipped folders changed: due again at once, which takes out what is now skipped
+    latest["last_sync"] = time.time() if latest["exclude"] == settings["exclude"] else 0
+    save_settings(latest)
     return stats
 
 

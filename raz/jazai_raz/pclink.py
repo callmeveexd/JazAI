@@ -106,8 +106,12 @@ async def _exchange(host, port, token, text=None, pcm=None):
                     elif kind == "state" and data.get("value") == "idle" and answered:
                         out.audio = bytes(audio)
                         return out
-    except (PcOffline, PcError):
+    except PcOffline:
         raise
+    except PcError as error:
+        if sent:
+            raise
+        raise PcOffline(str(error)) from error      # it hung up before anything was asked
     except (OSError, asyncio.TimeoutError, aiohttp.ClientError, ValueError, TypeError) as error:
         kind = PcError if sent else PcOffline
         raise kind(str(error) or type(error).__name__) from error

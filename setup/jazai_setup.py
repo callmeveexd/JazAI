@@ -867,7 +867,7 @@ def install_setup_tools(ctx):
     tools.mkdir(parents=True, exist_ok=True)
     origin = ctx.paths.app / "setup"
     origin = origin if (origin / "jazai_setup.py").is_file() else HERE
-    for name in ("jazai_setup.py", "jazai_setup_gui.py", "components.lock.json"):
+    for name in ("jazai_setup.py", "jazai_setup_gui.py", "components.lock.json", "TERMS.txt"):
         source = origin / name
         if source.is_file() and source.resolve() != (tools / name).resolve():
             shutil.copy2(source, tools / name)
@@ -906,10 +906,13 @@ TERMS_FILE = HERE / "TERMS.txt"
 
 
 def terms_text() -> str:
-    try:
-        return TERMS_FILE.read_text(encoding="utf-8-sig")
-    except OSError:
-        raise SetupError("TERMS.txt is missing from this setup, so it cannot continue.")
+    # The Start menu copy made by JazAI 0.1.13's updater or setup has no TERMS.txt; the installed app beside it does.
+    for path in (TERMS_FILE, TERMS_FILE.parent.parent / "app" / "setup" / "TERMS.txt"):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except OSError:
+            pass
+    raise SetupError("TERMS.txt is missing from this setup, so it cannot continue.")
 
 
 def terms_version(text: str) -> int:

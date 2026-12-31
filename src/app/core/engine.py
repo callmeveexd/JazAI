@@ -343,6 +343,8 @@ You are JazAI, a personal AI assistant.
             raise ValueError("Please enter a non-empty message.")
 
         user_message = user_message.strip()
+        # A message sent while Observation Lock was on stays unsaved, also when it is unlocked before the answer.
+        sent_unlocked = self.observation_enabled
 
         memory_context = self.recall(user_message)
 
@@ -445,7 +447,7 @@ You are JazAI, a personal AI assistant.
             on_answer(answer)
 
         # Explicit storage is allowed only when unlocked.
-        if self.observation_enabled and not self.remember(user_message):
+        if sent_unlocked and self.observation_enabled and not self.remember(user_message):
             # Saving is on, so say that this one is not in memory (nobody sees the printed warning).
             not_saved = getattr(self, "not_saved", None)
             if not_saved is not None and self.observation_enabled:

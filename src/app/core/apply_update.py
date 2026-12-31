@@ -130,7 +130,7 @@ def refresh_setup_tools(root: Path):
     tools = root / "setup"
     if not tools.is_dir():
         return
-    for name in ("jazai_setup.py", "jazai_setup_gui.py", "components.lock.json"):
+    for name in ("jazai_setup.py", "jazai_setup_gui.py", "components.lock.json", "TERMS.txt"):
         try:
             fresh = (root / "app" / "setup" / name).read_bytes()
             if not (tools / name).is_file() or (tools / name).read_bytes() != fresh:

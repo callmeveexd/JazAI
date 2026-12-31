@@ -71,7 +71,7 @@ accept_terms() {
 if [ "$UNINSTALL" = 1 ]; then
   step "Removing JazAI's program and launcher"
   run rm -f "$BIN/jazai" "$DESKTOP_DIR/jazai.desktop"
-  run rm -rf "$APP" "$APP.new" "$APP.previous" "$VENV"
+  run rm -rf "$APP" "$APP.new" "$APP.previous" "$APP.swap" "$DATA"/app.trash-* "$VENV"
   if [ "$REMOVE_DATA" = 1 ]; then
     if [ "$DRY" = 1 ]; then say "[dry run] would ask you to type DELETE, then remove $DATA"; else
       read -r -p "This deletes JazAI's memories, settings and logs in $DATA. Type DELETE to continue: " typed
@@ -93,40 +93,58 @@ say "JazAI $VERSION from $SOURCE"
 step "Terms of use"
 accept_terms
 
-step "Finding Python 3.10 or newer"
+step "Finding Python 3.11 or newer"
 PY=""
-for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python; do
-  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+for candidate in python3.14 python3.13 python3.12 python3.11 python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
     PY="$(command -v "$candidate")"; break
   fi
 done
-if [ -z "$PY" ]; then say "Python 3.10 or newer was not found. Install it with your package manager (for example: sudo apt install python3 python3-venv)."; exit 1; fi
+if [ -z "$PY" ]; then say "Python 3.11 or newer was not found. Install it with your package manager (for example: sudo apt install python3 python3-venv)."; exit 1; fi
 say "Using $PY ($("$PY" -c 'import sys; print(sys.version.split()[0])'))"
 if ! "$PY" -c 'import venv, ensurepip' 2>/dev/null; then
   say "This Python cannot make virtual environments. On Debian or Ubuntu run: sudo apt install python3-venv"; exit 1
 fi
 
-step "Copying JazAI to $APP"
+# The new copy is made and checked beside the installed one, which is only moved aside once all of that has worked.
+NEW="$APP.new"
+keep_old() {
+  rm -rf "$NEW"
+  if [ -f "$APP/requirements.txt" ] && [ -x "$VENV/bin/python" ]; then
+    say "Putting the installed version's Python packages back."
+    "$VENV/bin/python" -m pip install --disable-pip-version-check -r "$APP/requirements.txt" || true
+    say "The update did not finish. The JazAI you had was not replaced."
+  else
+    say "The installation did not finish. Fix the problem above and run this again."
+  fi
+  exit 1
+}
+
+step "Copying JazAI to $NEW"
 if [ -d "$APP" ]; then
   ask "JazAI is already installed here. Replace the program files? Your data is not touched." || { say "Stopped."; exit 1; }
-  run rm -rf "$APP.previous"
-  run mv "$APP" "$APP.previous"
 fi
 run mkdir -p "$DATA"
 if [ "$DRY" = 1 ]; then say "[dry run] would copy the program files (without .git)"; else
-  mkdir -p "$APP"
-  ( cd "$SOURCE" && tar --exclude=.git --exclude=__pycache__ -cf - . ) | ( cd "$APP" && tar -xf - )
+  rm -rf "$NEW"
+  mkdir -p "$NEW"
+  ( cd "$SOURCE" && tar --exclude=.git --exclude=__pycache__ -cf - . ) | ( cd "$NEW" && tar -xf - ) || { rm -rf "$NEW"; say "Copying failed. Nothing was replaced."; exit 1; }
 fi
 
 step "Building JazAI's Python environment (downloads packages from PyPI; this takes a few minutes)"
-run "$PY" -m venv "$VENV"
-run "$VENV/bin/python" -m pip install --disable-pip-version-check -r "$APP/requirements.txt"
+run "$PY" -m venv "$VENV" || keep_old
+run "$VENV/bin/python" -m pip install --disable-pip-version-check -r "$NEW/requirements.txt" || keep_old
 
 step "Checking the installation"
 if [ "$DRY" = 1 ]; then say "[dry run] would check that PySide6, requests and aiohttp import"; else
-  "$VENV/bin/python" -c 'import PySide6, requests, aiohttp; print("Python packages import: ok")'
-  "$VENV/bin/python" -m py_compile "$APP/src/app/ui/chat_app.py"
+  "$VENV/bin/python" -c 'import PySide6, requests, aiohttp; print("Python packages import: ok")' || keep_old
+  "$VENV/bin/python" -m py_compile "$NEW/src/app/ui/chat_app.py" || keep_old
 fi
+if [ -d "$APP" ]; then
+  run rm -rf "$APP.previous"
+  run mv "$APP" "$APP.previous"
+fi
+run mv "$NEW" "$APP"
 if [ "$DRY" = 0 ] && command -v ldconfig >/dev/null 2>&1; then
   LIBS="$(ldconfig -p 2>/dev/null || true)"
   case "$LIBS" in

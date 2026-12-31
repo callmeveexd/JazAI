@@ -875,6 +875,9 @@ class JazAIWindow(QMainWindow):
             self.obsidian_syncing = False
             self.obsidian_refresh_status(obsidian.describe(stats))
             self.refresh_knowledge_status()
+            latest = obsidian.load_settings()
+            if latest["vault"] and not latest["last_sync"]:     # the vault or skipped folders changed while reading
+                self.obsidian_sync()
 
         def failed(error):
             self.obsidian_syncing = False
@@ -1637,6 +1640,9 @@ class JazAIWindow(QMainWindow):
                 commands.log({"action": key, "text": message, "outcome": "declined"})
             else:
                 self.teardown_busy, self.teardown_silent = True, self.silent_next_reply
+                self.teardown_asked = getattr(self, "companion_asking", None)     # a device gets the result, not "Looking"
+                if self.teardown_asked is not None:
+                    self.companion_asking = None
                 commands.log({"action": key, "text": message, "outcome": "started"})
                 self.set_hud("thinking")
                 self.run_voice_task(lambda _progress: teardown.teardown(url), self.teardown_done, self.teardown_failed)
@@ -1652,6 +1658,7 @@ class JazAIWindow(QMainWindow):
         self.hud.say(text.split("\n")[0])
         if not self.teardown_silent:
             self.speak_alert(" ".join(text.split("\n")[:3]))
+        self.answer_teardown_device(text)
 
     def teardown_failed(self, error):
         self.teardown_busy = False
@@ -1660,6 +1667,12 @@ class JazAIWindow(QMainWindow):
         self.say("JazAI", "#8fd694", text)
         if not self.teardown_silent:
             self.speak_alert(text)
+        self.answer_teardown_device(text)
+
+    def answer_teardown_device(self, text):
+        asked, self.teardown_asked = getattr(self, "teardown_asked", None), None
+        if asked is not None:
+            self.companion_answer(asked, text)
 
     def handle_reminder(self, message, request):
         self.say("You", "#79b8ff", message)
@@ -1887,11 +1900,42 @@ class JazAIWindow(QMainWindow):
                 self.web_busy = True
                 commands.log({"action": "web:" + request.kind, "text": message, "outcome": "started"})
                 self.set_hud("thinking")
-                self.run_voice_task(lambda _progress: web_lookup.run_safe(request, fetcher), self.web_lookup_done, self.web_lookup_failed)
+                asked = getattr(self, "companion_asking", None)
+                if asked is not None:
+                    self.companion_asking = None                # a device is answered when the lookup is done
+                JazAIWindow.start_web_lookup(self, request, fetcher, asked) if asked is not None or request.kind == "read" else \
+                    self.run_voice_task(lambda _progress: web_lookup.run_safe(request, fetcher), self.web_lookup_done, self.web_lookup_failed)
                 reply = "Looking that up..."
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
         return True
+
+    def start_web_lookup(self, request, fetcher, asked=None, tries=0):
+        def done(outcome):
+            host = outcome.needs_host
+            # A page that redirects elsewhere: ask here, on the window's thread, then read it again.
+            if host and tries < web_research.MAX_REDIRECTS and len(fetcher.settings.get("approved_hosts", [])) < web_research.MAX_APPROVED \
+                    and web_research_panel.ask_site_approval(self, host, request.query):
+                fetcher.settings.setdefault("approved_hosts", []).append(host)
+                web_research.save_settings(fetcher.settings)
+                JazAIWindow.start_web_lookup(self, request, fetcher, asked, tries + 1)
+                return
+            if asked is not None:
+                self.silent_next_reply = True                   # the device speaks it
+            self.web_lookup_done(outcome)
+            if asked is not None:
+                self.silent_next_reply = False
+                self.companion_answer(asked, outcome.text)
+
+        def failed(error):
+            if asked is not None:
+                self.silent_next_reply = True
+            self.web_lookup_failed(error)
+            if asked is not None:
+                self.silent_next_reply = False
+                self.companion_answer(asked, "I could not finish that lookup.")
+
+        self.run_voice_task(lambda _progress: web_lookup.run_safe(request, fetcher), done, failed)
 
     def web_lookup_done(self, outcome):
         self.web_busy = False

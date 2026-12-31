@@ -573,11 +573,9 @@ def download(url: str, getter=None, resolver=socket.getaddrinfo) -> bytes:
     from app.core import teardown
 
     if getter is None:
-        import requests
-
         def getter(u):
-            return requests.get(u, headers={"User-Agent": USER_AGENT, "Accept": "text/calendar,*/*;q=0.5"},
-                                timeout=TIMEOUT, allow_redirects=False, stream=True)
+            return teardown.safe_get(u, {"User-Agent": USER_AGENT, "Accept": "text/calendar,*/*;q=0.5"},
+                                     timeout=TIMEOUT, resolver=resolver)
     current = url
     for _ in range(MAX_REDIRECTS + 1):
         if urlparse(current).scheme != "https":
@@ -588,6 +586,8 @@ def download(url: str, getter=None, resolver=socket.getaddrinfo) -> bytes:
             raise SyncError(str(error))
         try:
             response = getter(current)
+        except teardown.TeardownError as error:
+            raise SyncError(str(error))
         except Exception as error:
             raise SyncError("Could not reach the calendar server (%s)." % type(error).__name__)
         status = int(response.status_code)

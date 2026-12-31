@@ -14,8 +14,9 @@ web page on your PC or phone, or with a companion board.
 
 1. With **Raspberry Pi Imager**, write **Raspberry Pi OS Lite (64-bit)** to a card. In its settings give the Pi a name,
    your user, your Wi-Fi, and switch **SSH** on. (There is no special JazAI image.)
-2. From your PC, in the folder that holds `JazAI-Raz`: `scp -r JazAI-Raz user@raspberrypi.local:`
-3. `ssh user@raspberrypi.local`, then `bash JazAI-Raz/setup.sh`.
+2. From your PC, in the folder that holds your unzipped release or clone of JazAI (here called `JazAI`):
+   `scp -r JazAI/raz JazAI/src user@raspberrypi.local:`
+3. `ssh user@raspberrypi.local`, then `bash raz/setup.sh`.
 4. It prints the web page's address and access key.
 
 ## Connect your PC

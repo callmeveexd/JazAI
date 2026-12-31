@@ -132,8 +132,26 @@ _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven
 _UNITS = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600, "hr": 3600}
 
 
+def _spoken_amounts(text: str) -> str:
+    """"twenty five minutes", "half an hour", "two and a half minutes" and "an hour and a half" as one number each."""
+    units = list(_WORDS)[:9]                                        # one ... nine
+    text = re.sub(r"\b(twenty|thirty|forty|fifty) (%s)\b" % "|".join(units),
+                  lambda m: str(_WORDS[m.group(1)] + _WORDS[m.group(2)]), text)
+    unit = r"(second|sec|minute|min|hour|hr)s?\b"
+    text = re.sub(r"\bhalf (?:an |a )" + unit, r"0.5 \1", text)
+
+    def plus_half(number, name):
+        value = _WORDS.get(number, number)
+        return "%s %s" % (float(value) + 0.5, name)
+
+    number = r"\b(\d+(?:\.\d+)?|%s)" % "|".join(sorted(_WORDS, key=len, reverse=True))
+    text = re.sub(number + r" and a half " + unit, lambda m: plus_half(m.group(1), m.group(2)), text)
+    return re.sub(number + " " + unit + r" and a half\b", lambda m: plus_half(m.group(1), m.group(2)), text)
+
+
 def _timer_seconds(text: str):
     total, found = 0.0, False
+    text = _spoken_amounts(text)
     pattern = r"(\d+(?:\.\d+)?|half|[a-z]+(?: five)?)\s*(?:and a half\s*)?(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b"
     for number, unit in re.findall(pattern, text):
         if number == "half":
@@ -169,6 +187,11 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
         return Action("date")
 
     if re.search(r"\btimer\b", t):
+        # "cancel the 5 minute timer" must not start another one
+        if re.match(r"(cancel|stop|delete|remove|clear|end|turn off|don't|dont|do not)\b", t):
+            return Action("unknown", message="I cannot cancel a timer yet. Closing JazAI stops its timers.")
+        if re.match(r"how (much|long)\b", t):
+            return Action("unknown", message="I cannot tell how long a timer has left yet. I will tell you when it is done.")
         seconds = _timer_seconds(t)
         if seconds and 0 < seconds <= MAX_TIMER_SECONDS:
             return Action("timer", seconds=seconds, description="Set a timer")

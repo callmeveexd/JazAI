@@ -63,6 +63,14 @@ class WebError(Exception):
     """Something that stopped a lookup. The message is plain and safe to show to the user."""
 
 
+class NeedsApproval(WebError):
+    """A website the user has not allowed yet (for example where a page redirects to)."""
+
+    def __init__(self, host: str):
+        super().__init__("You have not allowed me to open %s." % host)
+        self.host = host
+
+
 # ------------------------------------------------------------------ settings
 def local_dir() -> Path:
     try:
@@ -233,6 +241,7 @@ class _Connection(http.client.HTTPConnection):
     def __init__(self, target, addresses, connect, tls_wrap, timeout):
         super().__init__(target.host, target.port, timeout=timeout)
         self._target, self._addresses, self._connect, self._tls_wrap = target, addresses, connect, tls_wrap
+        self.default_port = 443 if target.scheme == "https" else 80       # leaves the usual port out of "Host"
 
     def connect(self):
         last = None
@@ -274,8 +283,10 @@ class _TextExtractor(HTMLParser):
         attrs = dict(attrs)
         if tag == "title":
             self._in_title = True
+        if tag == "body" and "head" in self._stack:            # a page may leave </head> out
+            del self._stack[self._stack.index("head"):]
         hidden = "hidden" in attrs or attrs.get("aria-hidden") == "true" or bool(
-            re.search(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0(?![.\d])",
+            re.search(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*(?:0*\.0\d*|0*\.\d+(?:px|pt)|0+(?![.\d]))|opacity\s*:\s*0(?![.\d])",
                       attrs.get("style") or "", re.I))
         if tag not in self.VOID and (self._stack or tag in self.SKIP or hidden):
             self._stack.append(tag)
@@ -447,7 +458,7 @@ class Fetcher:
         if host in BUILTIN_HOSTS or host in self.settings.get("approved_hosts", []):
             return
         if self.approve is None or not self.approve(host):
-            raise WebError("You have not allowed me to open %s." % host)
+            raise NeedsApproval(host)
         hosts = self.settings.setdefault("approved_hosts", [])
         if host not in hosts and len(hosts) < MAX_APPROVED:
             hosts.append(host)

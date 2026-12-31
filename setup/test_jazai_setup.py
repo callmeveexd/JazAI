@@ -632,6 +632,23 @@ class TermsTests(Base):
         self.assertIn("TERMS.txt", build)
 
 
+class StartMenuTermsTests(Base):
+    """The Start menu keeps a copy of the setup; it must be able to Update and Repair."""
+
+    def test_the_copy_includes_the_terms(self):
+        ctx = make_ctx(self.tmp)
+        with mock.patch.object(js, "run"), mock.patch.object(js, "start_menu_link", return_value=self.tmp / "x.lnk"):
+            js.install_setup_tools(ctx)
+        self.assertTrue((ctx.paths.root / "setup" / "TERMS.txt").is_file())
+
+    def test_a_copy_without_terms_uses_the_installed_apps(self):
+        app = self.tmp / "app" / "setup"
+        app.mkdir(parents=True)
+        (app / "TERMS.txt").write_text("Terms version: 7\n", encoding="utf-8")
+        with mock.patch.object(js, "TERMS_FILE", self.tmp / "setup" / "TERMS.txt"):
+            self.assertEqual(js.terms_version(js.terms_text()), 7)
+
+
 class DownloadFailureTests(Base):
     def test_a_dropped_connection_is_a_clear_setup_error(self):
         ctx = make_ctx(self.tmp)

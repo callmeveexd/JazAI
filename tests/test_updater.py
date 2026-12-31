@@ -124,6 +124,18 @@ class Stage(unittest.TestCase):
         with self.assertRaises(u.UpdateError): self.stage(make_zip(), rel=rel)
 
 
+class SetupCopyTerms(unittest.TestCase):
+    """The new setup refuses to install or update without TERMS.txt beside it."""
+    def test_the_terms_are_copied_beside_the_setup(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "setup").mkdir()
+            (root / "app" / "setup").mkdir(parents=True)
+            (root / "app" / "setup" / "TERMS.txt").write_text("Terms version: 1")
+            a.refresh_setup_tools(root)
+            self.assertEqual((root / "setup" / "TERMS.txt").read_text(), "Terms version: 1")
+
+
 class SetupCopy(unittest.TestCase):
     """The updater of 0.1.11 and older leaves the old JazAI Setup in the Start menu; the new JazAI replaces it when it starts."""
     @mock.patch.object(plat, "system", lambda: "windows")

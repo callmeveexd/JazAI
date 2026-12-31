@@ -20,7 +20,7 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 def clean(text):
     text = html.unescape(text or "")
     text = re.sub(r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>", " ", text, flags=re.I|re.S)
-    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"<(?:/?[A-Za-z]|[!?])[^<>]*>", " ", text)     # tags only: "x < 5 and y > 2" is text
     return re.sub(r"\s+", " ", text).strip()
 
 class KnowledgeLibrary:

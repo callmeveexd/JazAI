@@ -1,6 +1,6 @@
 # JazAI on Linux (early version)
 
-JazAI also runs on Linux. This is an early version: it is checked by automated tests on Linux and has been installed in a clean Linux test environment, but it has not been tried on every distribution or desktop. Please report what does not work.
+JazAI also runs on Linux. This is an early version: it has automated tests and has been installed in a clean Linux test environment, but it has not been tried on every distribution or desktop. Please report what does not work.
 
 ## Install
 
@@ -16,7 +16,7 @@ The script asks before it replaces anything, needs no administrator rights, and 
 First it shows the [Terms of Use](../setup/TERMS.txt) and asks you to type AGREE. Nothing is installed if you decline. (`--accept-terms` answers for you; only use it after reading them.)
 
 What it does:
-- Finds Python 3.10 or newer (install `python3` and `python3-venv` if it asks).
+- Finds Python 3.11 or newer (install `python3` and `python3-venv` if it asks).
 - Copies JazAI to `~/.local/share/JazAI/app` and builds its Python environment in `~/.local/share/JazAI/venv`.
 - Adds a `jazai` command in `~/.local/bin` and a JazAI entry in your applications menu.
 - Offers to download the model (`qwen3.5:2b`, about 2 GB) if Ollama is installed.
@@ -24,6 +24,8 @@ What it does:
 Ollama is the program that runs the model. Install it from [ollama.com/download/linux](https://ollama.com/download/linux), or run the script with `--install-ollama` and it will offer to use Ollama's official installer (that one asks for your password).
 
 ## Libraries the window needs
+
+The window toolkit needs glibc 2.34 or newer on x86-64 and 2.39 or newer on 64-bit ARM.
 
 On Debian or Ubuntu: `sudo apt install libxcb-cursor0 libegl1 libxkbcommon-x11-0 libdbus-1-3 libgl1`. Other distributions have the same libraries under similar names.
 

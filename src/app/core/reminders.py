@@ -363,7 +363,10 @@ def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
         if re.match(r"^(?:cancel|delete|remove|clear|forget)\b", lowered):
             if re.search(r"\b(all|every|everything)\b", lowered) or re.fullmatch(r"(?:clear|cancel|delete) (?:my |the )?reminders", lowered):
                 return Request("cancel", everything=True)
-            n = re.search(r"\b(?:number |no |#)?(\d{1,3})\b", lowered)
+            # only a number that names the reminder: not the 5 in "my 5 pm reminder" or the 2 in "to buy 2 eggs"
+            n = (re.search(r"\breminders? (?:(?:number|no) )?(\d{1,3})(?: please)?$", lowered)
+                 or re.search(r"\b(?:number|no) (\d{1,3})\b", lowered)
+                 or re.fullmatch(r"\w+ (\d{1,3})(?: (?:from|of) (?:my |the )?reminders?)?", lowered))
             if n:
                 return Request("cancel", number=int(n.group(1)))
             tail = re.search(r"\breminders?\b\s*(?:to |about |for |that )?(.*)$", lowered)

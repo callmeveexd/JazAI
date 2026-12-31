@@ -209,6 +209,38 @@ class InstallScripts(unittest.TestCase):
                 self.assertEqual(list(home.iterdir()), [])
                 self.assertFalse((folder / "xdg").exists())
 
+    def test_a_failed_update_leaves_the_installed_copy_alone(self):
+        # A stand-in Python whose pip fails, as when the network drops half way.
+        fake = ('#!/bin/sh\n[ "$1" = -c ] && exit 0\nmkdir -p "$3/bin"\n'
+                'printf \'#!/bin/sh\\ncase "$*" in *pip*) exit 1;; esac\\n\' > "$3/bin/python"\n'
+                'chmod +x "$3/bin/python"\n')
+        for name, data in (("install-linux.sh", "xdg/JazAI"), ("install-macos.sh", "home/Library/Application Support/JazAI")):
+            with tempfile.TemporaryDirectory() as folder:
+                folder = Path(folder)
+                source = folder / "src"
+                for rel, text in (("VERSION", "9.9.9"), ("requirements.txt", "x"), ("src/app/ui/chat_app.py", "new")):
+                    (source / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (source / rel).write_text(text + "\n")
+                (source / "setup").mkdir()
+                for part in (name, "TERMS.txt"):
+                    shutil.copy(ROOT / "setup" / part, source / "setup" / part)
+                app = folder / data / "app"
+                (app / "src" / "app" / "ui").mkdir(parents=True)
+                (app / "src" / "app" / "ui" / "chat_app.py").write_text("working")
+                (app / "requirements.txt").write_text("y")
+                tools = folder / "bin"
+                tools.mkdir()
+                (tools / "python3.14").write_text(fake)
+                (tools / "python3.14").chmod(0o755)
+                env = dict(os.environ, HOME=str(folder / "home"), XDG_DATA_HOME=str(folder / "xdg"),
+                           PATH=str(tools) + os.pathsep + os.environ["PATH"])
+                for _ in range(2):              # trying again must not lose it either
+                    result = subprocess.run(["bash", str(source / "setup" / name), "--yes", "--accept-terms", "--no-model"],
+                                            capture_output=True, text=True, env=env)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertEqual((app / "src" / "app" / "ui" / "chat_app.py").read_text(), "working", name)
+                    self.assertFalse(app.with_name("app.new").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

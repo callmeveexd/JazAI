@@ -16,6 +16,7 @@ import ipaddress
 import re
 import socket
 import time
+import zlib
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse
 
@@ -86,7 +87,7 @@ def check_url(url: str, resolver=socket.getaddrinfo) -> str:
     parts = urlparse(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise TeardownError("I can only look at web addresses that start with http or https.")
-    if parts.username or parts.password:
+    if parts.username or parts.password or "\\" in parts.netloc:     # a backslash is read differently when connecting
         raise TeardownError("I will not open addresses that contain a login.")
     try:
         port = parts.port
@@ -111,14 +112,73 @@ class Page:
     redirects: list = field(default_factory=list)
 
 
+class _Reply:
+    """What fetch() and the calendar download need from an answer."""
+
+    def __init__(self, connection, response):
+        from requests.structures import CaseInsensitiveDict
+        self._connection, self._response = connection, response
+        self.status_code = response.status
+        self.headers = CaseInsensitiveDict(response.getheaders())
+
+    def iter_content(self, size):
+        packed = self.headers.get("Content-Encoding", "").lower() in ("gzip", "deflate")
+        inflater = zlib.decompressobj(32 + zlib.MAX_WBITS) if packed else None
+        while True:
+            piece = self._response.read(size)
+            if not piece:
+                return
+            if inflater is None:
+                yield piece
+                continue
+            while piece:                        # a little at a time: the caller stops at its size limit
+                out = inflater.decompress(piece, size)
+                piece = inflater.unconsumed_tail
+                if out:
+                    yield out
+
+    def close(self):
+        self._response.close()
+        self._connection.close()
+
+
+def safe_get(url: str, headers: dict, timeout: float = TIMEOUT, resolver=socket.getaddrinfo):
+    """One GET without following redirects. The name is looked up once and the connection goes to the address
+    that was checked, so it cannot answer "public" to the check and "your own network" to the connection.
+    Behind a proxy the proxy does the looking up, so the request goes through it as before."""
+    import requests
+    from app.core import web_research as wr
+
+    if requests.utils.select_proxy(url, requests.utils.get_environ_proxies(url)):
+        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+    parts = urlparse(requests.utils.requote_uri(url))
+    default = 443 if parts.scheme == "https" else 80
+    port = parts.port or default
+    host = parts.hostname if ":" in parts.hostname else parts.hostname.encode("idna").decode("ascii")
+    try:
+        addresses = wr.public_addresses(host, port, resolver)
+    except wr.WebError as error:
+        raise TeardownError(str(error))
+    path = (parts.path or "/") + (";" + parts.params if parts.params else "") + ("?" + parts.query if parts.query else "")
+    target = wr.Target(parts.scheme, host, port, path)
+    connection = wr._Connection(target, addresses, wr.default_connect,
+                                lambda sock, name: wr.default_tls_context().wrap_socket(sock, server_hostname=name), timeout)
+    try:
+        connection.putrequest("GET", path, skip_accept_encoding=True)
+        for key, value in dict(headers, **{"Accept-Encoding": "gzip, deflate", "Connection": "close"}).items():
+            connection.putheader(key, value)
+        connection.endheaders()
+        return _Reply(connection, connection.getresponse())
+    except Exception:
+        connection.close()
+        raise
+
+
 def fetch(url: str, getter=None, resolver=socket.getaddrinfo) -> Page:
     """Download one page safely. `getter` and `resolver` can be replaced (used by the tests)."""
     if getter is None:
-        import requests
-
         def getter(u):
-            return requests.get(u, headers={"User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.5"},
-                                timeout=TIMEOUT, allow_redirects=False, stream=True)
+            return safe_get(u, {"User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.5"}, resolver=resolver)
     redirects = []
     started = time.monotonic()
     current = url
@@ -126,6 +186,8 @@ def fetch(url: str, getter=None, resolver=socket.getaddrinfo) -> Page:
         check_url(current, resolver)
         try:
             response = getter(current)
+        except TeardownError:
+            raise
         except Exception as error:
             raise TeardownError("I could not reach that website (%s)." % type(error).__name__)
         status = int(response.status_code)

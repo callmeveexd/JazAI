@@ -68,7 +68,8 @@ def sensitive(entity: str, name: str, device_class: str = "", ask=()) -> bool:
     if domain == "cover":
         return device_class not in _HARMLESS_COVERS
     if domain in ("switch", "fan"):
-        return bool(_RISKY & home._words(name + " " + entity.replace("_", " ").replace(".", " ")))
+        words = home._words(name + " " + entity.replace("_", " ").replace(".", " "))
+        return bool(_RISKY & (words | {w[:-1] for w in words if w.endswith("s")}))     # "Space Heaters" too
     return False
 
 

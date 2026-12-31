@@ -1,10 +1,10 @@
 # JazAI on macOS (early version, untested on a Mac)
 
-JazAI is prepared for macOS 12 and newer, on Apple Silicon and Intel Macs. **The maintainer does not own a Mac, so this has never been run on one.** The automated tests run on a macOS machine on GitHub for every change, and the installer script is checked there, but nobody has opened the finished app on a real Mac yet. Please report what does not work.
+JazAI is prepared for macOS 14 and newer, on Apple Silicon and Intel Macs. **The maintainer does not own a Mac, so this has never been run on one.** Its automated tests imitate macOS, but nobody has opened the app on a real Mac yet. Please report what does not work.
 
 ## Install
 
-1. You need Python 3.10 or newer (the Python that comes with Apple's command line tools is too old). Install it from [python.org](https://www.python.org/downloads/macos/) or with Homebrew: `brew install python`.
+1. You need Python 3.11 or newer (the Python that comes with Apple's command line tools is too old). Install it from [python.org](https://www.python.org/downloads/macos/) or with Homebrew: `brew install python`.
 2. Install Ollama from [ollama.com/download/mac](https://ollama.com/download/mac) (or `brew install ollama`) and open it once.
 3. Download the release `.zip` from the [Releases page](https://github.com/callmeveexd/JazAI/releases), unzip it, open Terminal in that folder, and run:
 

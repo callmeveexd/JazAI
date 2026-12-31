@@ -35,7 +35,7 @@ if ($Action -in @("install", "repair", "update") -and -not $DryRun) {
   if (-not $termsAccepted) {
     Write-Host $termsText
     $typed = Read-Host "Type AGREE to accept these terms, or press Enter to cancel"
-    if ($typed.Trim().ToUpper() -ne "AGREE") { Write-Host "You need to agree to the terms of use to install or update JazAI. Nothing was changed."; exit 1 }
+    if ("$typed".Trim().ToUpper() -ne "AGREE") { Write-Host "You need to agree to the terms of use to install or update JazAI. Nothing was changed."; exit 1 }
     $termsAccepted = $true
   }
 }
