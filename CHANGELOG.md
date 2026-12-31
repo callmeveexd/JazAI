@@ -6,6 +6,7 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- **Read your Obsidian vault.** Knowledge Library > Choose Obsidian Vault. JazAI reads the Markdown notes into the Knowledge Library as unverified source material, split by heading, so it can use your own notes when you ask. Read only: it never changes a note. It skips hidden folders (such as `.obsidian`), folders named JazAI and any folder you choose, checks again every 30 minutes, re-reads only notes that changed, and drops notes you deleted. **Remove Vault Notes** takes every imported note back out. See `docs/obsidian.md`.
 ## [0.1.13] - 2026-12-28
 
 Fixes found by checking 0.1.12 again. Tested on Linux with Windows behaviour simulated. The companion firmware is the same as in 0.1.12, so boards do not need flashing again.

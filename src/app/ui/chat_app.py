@@ -47,6 +47,7 @@ from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
 from app.core import agenda
+from app.core import obsidian
 from datetime import datetime
 from app.ui.brain_view import BrainPage
 from app.ui.hud import HudHeader
@@ -522,6 +523,11 @@ class JazAIWindow(QMainWindow):
         self.calendar_timer.timeout.connect(self.calendar_sync_if_due)
         self.calendar_timer.start(10 * 60 * 1000)
         QTimer.singleShot(8000, self.calendar_sync_if_due)
+        self.obsidian_syncing = False
+        self.obsidian_timer = QTimer(self)
+        self.obsidian_timer.timeout.connect(self.obsidian_sync_if_due)
+        self.obsidian_timer.start(10 * 60 * 1000)
+        QTimer.singleShot(15000, self.obsidian_sync_if_due)
         self.reminder_timer.start()
         QTimer.singleShot(4000, self.check_reminders)
 
@@ -687,6 +693,7 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(note)
         layout.addWidget(self.knowledge_query)
         layout.addLayout(row)
+        self.add_obsidian_controls(layout)
         layout.addWidget(self.knowledge_results)
         layout.addWidget(self.knowledge_status)
         self.pages.addWidget(page)
@@ -772,6 +779,115 @@ class JazAIWindow(QMainWindow):
                 % (python, WORKSPACE.parent / "requirements-knowledge-library.txt"))
 
         self.knowledge_task(lambda _progress: self.knowledge_library.import_zim(path, limit), done, failed)
+
+    def add_obsidian_controls(self, layout):
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton
+        row = QHBoxLayout()
+        choose = QPushButton("Choose Obsidian Vault")
+        choose.clicked.connect(self.obsidian_choose_vault)
+        resync = QPushButton("Re-sync Vault")
+        resync.clicked.connect(lambda: self.obsidian_sync(force=True))
+        skip = QPushButton("Skip Folders")
+        skip.clicked.connect(self.obsidian_skip_folders)
+        forget = QPushButton("Remove Vault Notes")
+        forget.clicked.connect(self.obsidian_forget)
+        for widget in (choose, resync, skip, forget):
+            row.addWidget(widget)
+        self.obsidian_status = QLabel("")
+        self.obsidian_status.setWordWrap(True)
+        layout.addLayout(row)
+        layout.addWidget(self.obsidian_status)
+        self.obsidian_refresh_status()
+
+    def obsidian_refresh_status(self, note=""):
+        settings = obsidian.load_settings()
+        if settings["vault"]:
+            text = "Obsidian vault: %s\nSkipping folders: %s\nRead only: JazAI never changes your notes. Imported notes are unverified." % (
+                settings["vault"], ", ".join(settings["exclude"]) or "none")
+            if settings["last_sync"]:
+                text += "\nLast synced " + datetime.fromtimestamp(settings["last_sync"]).strftime("%Y-%m-%d %H:%M")
+        else:
+            text = ("No Obsidian vault chosen. JazAI can read your notes into the Knowledge Library "
+                    "(read only, marked unverified). See docs/obsidian.md.")
+        if note:
+            text += "\n" + note
+        self.obsidian_status.setText(text)
+
+    def obsidian_choose_vault(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose your Obsidian vault folder")
+        if not folder:
+            return
+        answer = QMessageBox.question(
+            self, "Read this vault?",
+            "JazAI will read the Markdown notes (.md files) in:\n%s\n\n"
+            "It never changes, moves or deletes your notes. Hidden folders and folders named JazAI are skipped. "
+            "The notes stay on this computer and are kept as unverified source material." % folder)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        settings = obsidian.load_settings()
+        switching = bool(settings["vault"]) and settings["vault"] != folder
+        settings["vault"] = folder
+        settings["seen"] = {}
+        settings["last_sync"] = 0
+        obsidian.save_settings(settings)
+        self.obsidian_sync(force=True, forget_first=switching)
+
+    def obsidian_skip_folders(self):
+        settings = obsidian.load_settings()
+        text, ok = QInputDialog.getText(
+            self, "Skip folders",
+            "Folder names inside the vault that JazAI should not read, separated by commas.\n"
+            "Use a path such as Work/Taxes for a folder inside another folder.",
+            text=", ".join(settings["exclude"]))
+        if not ok:
+            return
+        settings["exclude"] = [part.strip() for part in text.split(",") if part.strip()]
+        obsidian.save_settings(settings)
+        self.obsidian_sync(force=True)
+
+    def obsidian_forget(self):
+        answer = QMessageBox.question(
+            self, "Remove vault notes?",
+            "This removes the imported copies of your notes from JazAI's Knowledge Library and stops reading the vault. "
+            "Your vault and notes are not touched.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        removed = obsidian.forget_vault(self.knowledge_library)
+        settings = obsidian.load_settings()
+        settings.update({"vault": "", "seen": {}, "last_sync": 0})
+        obsidian.save_settings(settings)
+        self.obsidian_refresh_status("Removed %d imported passages." % removed)
+        self.refresh_knowledge_status()
+
+    def obsidian_sync_if_due(self):
+        if obsidian.sync_due():
+            self.obsidian_sync()
+
+    def obsidian_sync(self, force=False, forget_first=False):
+        if getattr(self, "obsidian_syncing", False):
+            return
+        if not obsidian.load_settings()["vault"]:
+            if force:
+                QMessageBox.information(self, "Obsidian", "Choose a vault first.")
+            return
+        self.obsidian_syncing = True
+        self.obsidian_refresh_status("Reading notes...")
+
+        def work(progress):
+            if forget_first:
+                obsidian.forget_vault(self.knowledge_library)
+            return obsidian.sync(self.knowledge_library, progress)
+
+        def done(stats):
+            self.obsidian_syncing = False
+            self.obsidian_refresh_status(obsidian.describe(stats))
+            self.refresh_knowledge_status()
+
+        def failed(error):
+            self.obsidian_syncing = False
+            self.obsidian_refresh_status("Could not read the vault: " + str(error))
+
+        self.run_voice_task(work, done, failed)
 
     def add_model_controls(self, layout):
         from app.core.model_advisor import load_catalog

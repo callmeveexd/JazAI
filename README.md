@@ -37,6 +37,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 - **Local chat** with `qwen3.5:2b` through [Ollama](https://ollama.com). Nothing goes to a cloud AI service. A model advisor checks your memory, graphics card and disk and suggests a bigger model if yours can run it ([docs/model-advisor.md](docs/model-advisor.md)).
 - **Long-term memory** (Hindsight), a separate private bank per installation. The **Observation Lock** is on by default: nothing you say is saved until you unlock it.
 - **Knowledge Library**: search offline knowledge and import `.zim` archives. Imported text is always marked unverified ([docs/knowledge-library.md](docs/knowledge-library.md)).
+- **Obsidian notes**: point JazAI at your vault and it reads your Markdown notes into the Knowledge Library, read only and marked unverified. It skips hidden folders and any folder you name, re-reads only what changed, and never changes a note ([docs/obsidian.md](docs/obsidian.md)).
 - **Voice** (optional): hold a button to talk and hear replies. Speech recognition and speech output run on your PC ([docs/voice.md](docs/voice.md)).
 - **Personality**: pick the assistant's name (also its wake word), what it calls you, and a speaking style ([docs/personality.md](docs/personality.md)).
 
