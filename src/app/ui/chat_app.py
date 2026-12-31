@@ -47,6 +47,7 @@ from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
 from app.core import agenda
+from app.core import home
 from app.core import obsidian
 from app.core import obsidian_write
 from datetime import datetime
@@ -1036,6 +1037,7 @@ class JazAIWindow(QMainWindow):
         self.add_command_controls(layout)
         self.add_companion_controls(layout)
         self.add_calendar_controls(layout)
+        self.add_home_controls(layout)
         self.add_update_controls(layout)
         layout.addStretch()
 
@@ -1526,6 +1528,9 @@ class JazAIWindow(QMainWindow):
         question = agenda.parse(message, datetime.now(), self.engine.persona_settings["name"])
         if question is not None:
             return self.handle_calendar(message, question)
+        asked_home = home.parse(message, home.load()["entities"], self.engine.persona_settings["name"])
+        if asked_home is not None:
+            return self.handle_home(message, asked_home)
         site = teardown.parse(message)
         if site is not None:
             return self.handle_teardown(message, site)
@@ -1710,6 +1715,39 @@ class JazAIWindow(QMainWindow):
         self.say("JazAI", "#8fd694", text)
         QApplication.beep()
         self.speak_alert(text)
+
+    def add_home_controls(self, layout):
+        heading = QLabel("Home")
+        heading.setStyleSheet("font-size: 18px; font-weight: bold; padding-top: 12px;")
+        layout.addWidget(heading)
+        button = QPushButton("Home Assistant...")
+        button.clicked.connect(lambda: self.open_home_settings())
+        layout.addWidget(button)
+
+    def open_home_settings(self):
+        from app.ui.home_dialog import HomeDialog
+        HomeDialog(self, self.run_voice_task).exec()
+
+    def handle_home(self, message, request):
+        """Read on another thread: Home Assistant may be slow or away."""
+        self.say("You", "#79b8ff", message)
+        asked, self.companion_asking = self.companion_asking, None
+        silent, self.silent_next_reply = self.silent_next_reply, False
+        self.last_command_reply = ""
+
+        def reply_with(text, outcome="ran"):
+            commands.log({"action": "home:" + request[0], "text": message, "outcome": outcome})
+            self.last_command_reply = text
+            self.say("JazAI", "#8fd694", text)
+            self.hud.say(text.split("\n")[0])
+            if not silent:
+                self.speak_reply(text)
+            if asked is not None:
+                self.companion_answer(asked, text)
+
+        self.run_voice_task(lambda _progress: home.respond(request), reply_with,
+                            lambda error: reply_with(error, "failed: " + error))
+        return True
 
     def add_command_controls(self, layout):
         heading = QLabel("Commands")
