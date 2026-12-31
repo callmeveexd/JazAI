@@ -289,6 +289,15 @@ class SpriteWindow(_Animated):
     """Standalone orb: frameless, always on top (optional), draggable, with a caption for the last reply."""
     hidden_by_user = Signal()
     activate_requested = Signal()
+    popped = Signal(bool)       # True while the window is out, however it was opened or closed
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.popped.emit(not self.isHidden())
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.popped.emit(not self.isHidden())       # minimising is not popping in
 
     def __init__(self, parent=None):
         super().__init__(None)

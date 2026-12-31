@@ -18,6 +18,8 @@ STATES = ("ready", "listening", "thinking", "speaking", "offline")
 LABELS = {"ready": "ONLINE", "listening": "LISTENING", "thinking": "THINKING", "speaking": "SPEAKING", "offline": "OFFLINE"}
 COLORS = {"ready": "#42a5f5", "listening": "#ff9f43", "thinking": "#c792ea", "speaking": "#6fdc8c", "offline": "#4a5163"}
 WORDS_PER_SECOND = 2.6
+POPPED_STYLE = ("QPushButton { background-color: #90caf9; color: #0d1b2a; font-weight: bold; } "
+                "QPushButton:hover { background-color: #bbdefb; }")
 
 
 def speaking_seconds(text):
@@ -182,6 +184,11 @@ class HudHeader(QWidget):
             "color: %s; background: #1b2030; border: 1px solid %s; border-radius: 9px; "
             "padding: 2px 9px; font-size: 11px; font-weight: bold; letter-spacing: 1px;" % (color, color))
         self.state_changed.emit(value)
+
+    def set_popped(self, popped):
+        """While the orb is out, the button brings it back and is light blue."""
+        self.pop_button.setText("Pop in" if popped else "Pop out")
+        self.pop_button.setStyleSheet(POPPED_STYLE if popped else "")
 
     def set_model(self, model):
         self.model_chip.setText(str(model).upper())

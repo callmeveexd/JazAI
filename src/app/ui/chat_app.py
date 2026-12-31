@@ -1212,6 +1212,7 @@ class JazAIWindow(QMainWindow):
     def open_sprite(self):
         if self.sprite_window is None:
             self.sprite_window = SpriteWindow()
+            self.sprite_window.popped.connect(self.hud.set_popped)
             self.sprite_window.activate_requested.connect(self.bring_to_front)
             self.sprite_window.hidden_by_user.connect(lambda: sprite_config.save_settings(open=False))
             self.sprite_window.quick.submitted.connect(self.quick_submit)
