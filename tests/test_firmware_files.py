@@ -4,6 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
+from board_pins import board_pins
+
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "firmware" / "JazAI_Companion"
 COMPANION = (ROOT / "src" / "app" / "core" / "companion.py").read_text(encoding="utf-8")
@@ -36,9 +38,8 @@ class Folder(unittest.TestCase):
 
 class Pins(unittest.TestCase):
     def define(self, name):
-        match = re.search(r"#define\s+%s\s+(\d+)" % name, text("pin_config.h"))
-        self.assertIsNotNone(match, name)
-        return int(match.group(1))
+        self.assertIn(name, board_pins(175))
+        return board_pins(175)[name]
 
     def test_pins_are_the_1_75c_pins(self):
         expected = {"LCD_SDIO0": 4, "LCD_SDIO1": 5, "LCD_SDIO2": 6, "LCD_SDIO3": 7, "LCD_SCLK": 38, "LCD_CS": 12,

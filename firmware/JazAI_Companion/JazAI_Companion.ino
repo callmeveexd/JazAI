@@ -1,5 +1,5 @@
 // JazAI companion firmware for two Waveshare boards: the round ESP32-S3-Touch-AMOLED-1.75C and the
-// ESP32-S3-Touch-AMOLED-2.06 watch. Which one is chosen in pin_config.h (JAZAI_BOARD).
+// ESP32-S3-Touch-AMOLED-2.06 watch. One firmware file for both: it finds out at start-up which one it is on.
 // The PC does the listening, thinking and speaking; this board is the face, microphone and speaker.
 // Protocol: docs/companion.md in the JazAI repository.
 //
@@ -27,16 +27,18 @@
 #include "es8311.h"
 #include "es7210.h"
 #include "config.h"
+#include "board_detect.h"
 
 // ------------------------------------------------------------------ display
-Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
-Arduino_CO5300 *panel = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET, 0, 0, 0);
-Arduino_Canvas *canvas = new Arduino_Canvas(LCD_WIDTH, LCD_HEIGHT, panel, 0, 0);
+// Made in setup(), once the board is known.
+Arduino_DataBus *bus = nullptr;
+Arduino_CO5300 *panel = nullptr;
+Arduino_Canvas *canvas = nullptr;
 #include "pen.h"
-PenT<Arduino_Canvas> pen(canvas);
+PenT<Arduino_Canvas> pen(nullptr);
 PenT<Arduino_Canvas> *gfx = &pen;      // everything is drawn through the pen (it can move and shrink a face)
 
-const int CX = LCD_WIDTH / 2;
+int CX = 233;                         // the middle of the screen (set with the board)
 #define C_BLACK RGB565(0, 0, 0)
 #define C_WHITE RGB565(235, 240, 245)
 #define C_DIM   RGB565(110, 120, 130)
@@ -85,7 +87,7 @@ char heardText[96] = "", replyText[220] = "";   // for the Words layout
 int layoutNow = LAYOUT_FACE;
 int idleKind = IDLE_SCREEN_DEFAULT;
 uint32_t restedAt = 0, wokeAt = 0;   // when the idle screen began, and when it ended
-FaceSpot idleSpot = {LCD_WIDTH / 2.0f, LCD_HEIGHT / 2.0f, 1.0f};   // where the face was on it
+FaceSpot idleSpot = {233.0f, 233.0f, 1.0f};           // where the face was on it
 int brightPercent = BRIGHTNESS_DEFAULT;   // what you chose
 int brightNow = 0;                        // what the panel has now, 0 - 255
 int saverKind = SAVER_DEFAULT;
@@ -627,7 +629,7 @@ void saverTick(uint32_t now);
 #include "devserial.h"
 
 // ------------------------------------------------------------------ drawing
-const int FACE_DY = (LCD_HEIGHT - 466) / 2;      // the round board's face, moved to the middle of a taller screen
+#define FACE_DY ((LCD_HEIGHT - 466) / 2)         // the round board's face, moved to the middle of a taller screen
 
 // Seconds for the animations. They start again every 80 minutes, because small steps get lost in large numbers.
 static float animTime(uint32_t now) { return (now % 4800000UL) / 1000.0f; }
@@ -856,7 +858,7 @@ void buttonTick() {
 
 // The watch's PWR button: a short press shows the next home screen (holding it for six seconds switches the watch off).
 void pwrButtonTick(uint32_t now) {
-#ifdef PWR_BUTTON_PIN
+  if (PWR_BUTTON_PIN < 0) return;
   static uint32_t downAt = 0;
   bool down = digitalRead(PWR_BUTTON_PIN) == HIGH;
   if (down && !downAt) downAt = now ? now : 1;
@@ -869,9 +871,30 @@ void pwrButtonTick(uint32_t now) {
     if (settingsOpen) closeSettings();
     else if (!asleep && paired) setLayout(layoutStep(layoutNow, 1));
   }
-#else
-  (void)now;
-#endif
+}
+
+// Finds the board, then makes the screen for it. Runs first: everything after it uses the pins chosen here.
+struct ProbeWire {
+  bool answers(uint8_t a) { Wire.beginTransmission(a); return Wire.endTransmission() == 0; }
+  void reset(int pin) { pinMode(pin, OUTPUT); digitalWrite(pin, LOW); delay(30); digitalWrite(pin, HIGH); delay(150); pinMode(pin, INPUT); }
+};
+
+static void boardBegin() {
+  Preferences hw;                        // its own space: resetting the settings does not forget the board
+  hw.begin("jazaihw", false);
+  int remembered = hw.getInt("board", 0), probed = 0;
+  if (JAZAI_BOARD == 0) { ProbeWire probe; probed = probeBoard(probe); }
+  int id = chooseBoard(JAZAI_BOARD, probed, remembered);
+  if (probed && probed != remembered) hw.putInt("board", probed);
+  hw.end();
+  board = id == 206 ? &BOARD_206 : &BOARD_175;
+  Serial.printf("board: %s (%s)\n", BOARD_NAME, JAZAI_BOARD ? "set when built" : probed ? "found" : remembered ? "remembered" : "assumed, no touch chip answered");
+  CX = LCD_WIDTH / 2;
+  idleSpot = {LCD_WIDTH / 2.0f, LCD_HEIGHT / 2.0f, 1.0f};
+  bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
+  panel = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET, 0, 0, 0);
+  canvas = new Arduino_Canvas(LCD_WIDTH, LCD_HEIGHT, panel, 0, 0);
+  pen.c = canvas;
 }
 
 void setup() {
@@ -881,6 +904,7 @@ void setup() {
   Serial.begin(115200);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   Wire.begin(IIC_SDA, IIC_SCL);
+  boardBegin();
   if (!canvas->begin()) for (;;) { Serial.println("display failed to start (no PSRAM? is this the right board?)"); delay(5000); }    // drawing without it, or starting the display a second time, would crash and restart for ever
   prefs.begin("jazai", false);
   brightPercent = constrain(prefs.getInt("bright", BRIGHTNESS_DEFAULT), 10, 100);
@@ -907,9 +931,7 @@ void setup() {
   layoutNow = constrain(prefs.getInt("layout", LAYOUT_DEFAULT), 0, LAYOUT_COUNT - 1);
   clock24 = prefs.getBool("clock24", false);
   idleKind = constrain(prefs.getInt("idle", IDLE_SCREEN_DEFAULT), 0, IDLE_COUNT - 1);
-#ifdef PWR_BUTTON_PIN
-  pinMode(PWR_BUTTON_PIN, INPUT);
-#endif
+  if (PWR_BUTTON_PIN >= 0) pinMode(PWR_BUTTON_PIN, INPUT);
   touchInit();
   powerTick(millis());
   sdMount();

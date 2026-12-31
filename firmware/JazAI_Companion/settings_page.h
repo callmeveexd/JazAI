@@ -77,10 +77,15 @@ struct DeviceView {
 };
 
 // ------------------------------------------------------------------ geometry
-static const int PG_TOP = 76, PG_BOTTOM = LCD_HEIGHT - 74;          // the scrolling area
-static const int TRACK_X = SCREEN_ROUND ? 420 : LCD_WIDTH - 18;
-static const int BACK_X = LCD_WIDTH / 2 - 75, BACK_Y = LCD_HEIGHT - 68, BACK_W = 150, BACK_H = 44;
-static const int GEAR_X = LCD_WIDTH / 2, GEAR_Y = LCD_HEIGHT - 36, GEAR_HIT = 34;
+static const int PG_TOP = 76;
+#define PG_BOTTOM (LCD_HEIGHT - 74)          // the scrolling area
+#define TRACK_X (SCREEN_ROUND ? 420 : LCD_WIDTH - 18)
+static const int BACK_W = 150, BACK_H = 44;
+#define BACK_X (LCD_WIDTH / 2 - 75)
+#define BACK_Y (LCD_HEIGHT - 68)
+static const int GEAR_HIT = 34;
+#define GEAR_X (LCD_WIDTH / 2)
+#define GEAR_Y (LCD_HEIGHT - 36)
 
 static inline int rowHeight(const PageRow &r) {
   if (r.kind == ROW_HEADER) return 34;
@@ -108,10 +113,8 @@ static inline float pageClamp(float scroll, const PageRow *rows, int n) {
 
 // How wide a row may be at height y so it stays inside the circle.
 static inline int chordWidth(int y) {
-#if !SCREEN_ROUND
-  (void)y;
+  if (!SCREEN_ROUND)
   return LCD_WIDTH - 66;                                // the watch: straight sides (the corners are outside the list)
-#endif
   float dy = (float)y - 233.0f;
   float h2 = 233.0f * 233.0f - dy * dy;
   int w = h2 > 0 ? (int)(2.0f * sqrtf(h2)) - 28 : 0;

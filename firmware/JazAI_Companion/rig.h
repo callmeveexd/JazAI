@@ -226,14 +226,13 @@ static void ripples(float t, float amount) {
     float p = t * 0.7f + i * 0.5f;
     p -= floorf(p);
     uint16_t c = dim565(C_LISTEN, amount * 0.55f * (1 - p));
-#if SCREEN_ROUND
-    gfx->drawCircle(CX, FACE_CY, 206 - (int)(38 * p), c);
+    if (SCREEN_ROUND) {    gfx->drawCircle(CX, FACE_CY, 206 - (int)(38 * p), c);
     gfx->drawCircle(CX, FACE_CY, 205 - (int)(38 * p), c);
-#else
+    } else {
     int in = 20 + (int)(30 * p);
     gfx->c->drawRoundRect(in, in, LCD_WIDTH - 2 * in, LCD_HEIGHT - 2 * in, 88 - in, c);
     gfx->c->drawRoundRect(in + 1, in + 1, LCD_WIDTH - 2 * in - 2, LCD_HEIGHT - 2 * in - 2, 87 - in, c);
-#endif
+    }
   }
 }
 

@@ -7,6 +7,8 @@ import time
 import unittest
 from pathlib import Path
 
+from board_pins import board_pins
+
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "firmware" / "JazAI_Companion"
 SKETCH = (FW / "JazAI_Companion.ino").read_text(encoding="utf-8")
@@ -38,10 +40,21 @@ class Drawn(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
+@unittest.skipUnless(shutil.which("g++"), "needs g++")
+class Detected(unittest.TestCase):
+    def test_which_board_it_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = str(Path(d) / "detect_test")
+            build = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-I", str(FW), "-o", exe,
+                                    str(ROOT / "tests" / "firmware" / "detect_test.cpp")], capture_output=True, text=True)
+            self.assertEqual((build.returncode, build.stderr), (0, ""), build.stderr)
+            run = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.stdout.strip(), "OK", run.stdout)
+
+
 class Wiring(unittest.TestCase):
     def watch(self):
-        block = PINS.split("#elif JAZAI_BOARD == 206", 1)[1].split("#else", 1)[0]
-        return dict(re.findall(r"#define (\w+) +(\d+)", block))
+        return board_pins(206)
 
     def test_watch_pins_match_waveshares_own_files(self):
         want = {"LCD_SDIO0": 4, "LCD_SDIO1": 5, "LCD_SDIO2": 6, "LCD_SDIO3": 7, "LCD_SCLK": 11, "LCD_CS": 12, "LCD_RESET": 8, "LCD_WIDTH": 410,
@@ -52,7 +65,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual(int(got[name]), pin, name)
 
     def test_no_watch_pin_is_used_twice(self):
-        pins = [int(v) for k, v in self.watch().items() if k not in ("LCD_WIDTH", "LCD_HEIGHT", "LCD_COL_OFFSET", "SCREEN_ROUND", "TOUCH_CST9217", "HAS_SD")]
+        pins = [int(v) for k, v in self.watch().items() if k not in ("LCD_WIDTH", "LCD_HEIGHT", "LCD_COL_OFFSET")]
         self.assertEqual(len(pins), len(set(pins)))
 
     def test_the_card_is_never_formatted_and_the_code_never_logged(self):
@@ -63,12 +76,17 @@ class Wiring(unittest.TestCase):
     def test_what_you_say_is_not_written_to_the_card(self):
         for name in ("heardText", "replyText", "caption", "token", "pass"):
             self.assertNotRegex(SD, r"sdLog\([^)]*%s" % name)
-        self.assertEqual(sum((FW / f.name).read_text(encoding="utf-8").count("sdLog(") for f in FW.glob("*.*")), 3)   # the two versions and one caller
+        self.assertEqual(sum((FW / f.name).read_text(encoding="utf-8").count("sdLog(") for f in FW.glob("*.*")), 2)   # the function and one caller
 
-    def test_the_workflow_builds_both_boards(self):
-        self.assertIn("175", WORKFLOW)
-        self.assertIn("206", WORKFLOW)
-        self.assertIn("JAZAI_BOARD", WORKFLOW)
+    def test_the_board_is_found_before_anything_uses_a_pin(self):
+        setup = SKETCH[SKETCH.index("void setup() {"):]
+        for later in ("canvas->begin()", "touchInit();", "sdMount();", "audioInit();"):
+            self.assertLess(setup.index("boardBegin();"), setup.index(later), later)
+
+    def test_the_workflow_builds_one_file_for_both_boards(self):
+        self.assertNotIn("JAZAI_BOARD", WORKFLOW)
+        self.assertIn("JazAI_Companion.merged.bin", WORKFLOW)
+        self.assertNotIn("JazAI_Watch.merged.bin", WORKFLOW)
         self.assertIn("SensorLib", WORKFLOW)
 
     def test_an_idle_screen_rests_even_when_the_pc_is_away(self):

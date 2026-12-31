@@ -2,12 +2,16 @@
 
 Firmware for two Waveshare boards. The board is JazAI's face, microphone and speaker.
 
-| Board | Firmware file | Screen | Card slot |
-| --- | --- | --- | --- |
-| **ESP32-S3-Touch-AMOLED-1.75C** (round, metal case) | `JazAI_Companion.merged.bin` | 466 x 466 | no |
-| **ESP32-S3-Touch-AMOLED-2.06** (watch) | `JazAI_Watch.merged.bin` | 410 x 502 | micro SD, up to 32 GB (FAT32) |
+One firmware file, `JazAI_Companion.merged.bin`, is for both. It finds out which board it is on when it starts and
+remembers it.
 
-Use the file for your board: the other one starts but shows nothing. The plain 1.75 (without the C) is wired differently and is not supported.
+| Board | Screen | Card slot |
+| --- | --- | --- |
+| **ESP32-S3-Touch-AMOLED-1.75C** (round, metal case) | 466 x 466 | no |
+| **ESP32-S3-Touch-AMOLED-2.06** (watch) | 410 x 502 | micro SD, up to 32 GB (FAT32) |
+
+The plain 1.75 (without the C) is wired differently and is not supported. The detection has not been tried on a real
+board: if the screen stays dark, set `JAZAI_BOARD` in `pin_config.h` to 175 or 206 and rebuild.
 
 The PC does the listening, thinking and speaking; the board only streams microphone sound to JazAI over Wi-Fi and
 plays back what JazAI sends. Protocol: [docs/companion.md](../../docs/companion.md).
@@ -20,14 +24,14 @@ plays back what JazAI sends. Protocol: [docs/companion.md](../../docs/companion.
 
 1. On GitHub open **Actions > Build companion firmware > Run workflow**.
 2. When it finishes, download the **JazAI-Companion-Firmware** artifact and unzip it. It holds
-   one file for each board (see the table above) and a `.sha256` for each. Releases also carry both files.
+   the firmware file and its `.sha256`. Releases carry it too.
 
 ## Flash it (Windows)
 
 1. Install the **Flash Download Tool** from Espressif (it is a zip; no install).
 2. Plug the board into the PC with a USB-C data cable.
 3. If the board is not found, hold **BOOT**, tap the reset/power button, then release BOOT.
-4. Open the tool, choose **ESP32-S3**, **Develop**, **USB**. Add the file for your board at address **0x0**, tick it,
+4. Open the tool, choose **ESP32-S3**, **Develop**, **USB**. Add the firmware file at address **0x0**, tick it,
    SPI speed 80 MHz, SPI mode DIO or QIO, pick the COM port, press **START**.
 5. When it says FINISH, press the reset button or replug USB.
 
@@ -137,7 +141,7 @@ Arduino IDE with the **esp32 by Espressif** board package 3.3.x, and the library
 version in the Arduino library manager does not build with board package 3.3.x. The touch screen also needs **SensorLib**
 (folder `examples/arduino/libraries/SensorLib` in the same repository; the build workflow copies it). Board **ESP32S3 Dev Module**, PSRAM **OPI PSRAM**, Flash size **16MB**, partition scheme **16M Flash
 (3MB APP/9.9MB FATFS)**, USB CDC on boot **Enabled**. The workflow in `.github/workflows/build-firmware.yml` is the
-exact recipe. For the watch also set `JAZAI_BOARD` to 206 in `pin_config.h`.
+exact recipe. Leave `JAZAI_BOARD` at 0 to build for both boards.
 
 ## USB debugging (JazAI DevTool)
 

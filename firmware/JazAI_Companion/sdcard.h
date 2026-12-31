@@ -8,7 +8,6 @@
 struct SdInfo { bool present; uint32_t totalMb; uint32_t freeMb; };
 SdInfo sdInfo = {false, 0, 0};
 
-#if HAS_SD
 #include <FS.h>
 #include <SD_MMC.h>
 #define SD_LOG "/jazai/events.log"
@@ -23,6 +22,7 @@ static void sdMeasure() {
 // Looks for a card. Also used again when the settings page or the DevTool asks, so a card can be put in later.
 bool sdMount() {
   sdInfo = {false, 0, 0};
+  if (!HAS_SD) return false;                            // this board has no card slot
   SD_MMC.end();
   pinMode(SD_CS_IO, INPUT_PULLUP);
   if (!SD_MMC.setPins(SD_CLK_IO, SD_CMD_IO, SD_D0_IO)) return false;
@@ -51,6 +51,7 @@ void sdLog(const char *ev, const char *text) {
 
 // Writes a small file, reads it back and removes it. Returns nullptr when fine, otherwise what went wrong.
 const char *sdSelfTest() {
+  if (!HAS_SD) return "this board has no card slot";
   static const char *path = "/jazai/selftest.tmp";
   uint8_t out[512], in[512];
   for (size_t i = 0; i < sizeof(out); i++) out[i] = (uint8_t)(i * 37 + 11);
@@ -67,8 +68,3 @@ const char *sdSelfTest() {
   if (r != sizeof(in) || memcmp(in, out, sizeof(in))) return "the card gave back different data";
   return nullptr;
 }
-#else
-bool sdMount() { return false; }
-void sdLog(const char *, const char *) {}
-const char *sdSelfTest() { return "this board has no card slot"; }
-#endif

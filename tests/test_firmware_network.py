@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from board_pins import board_pins
+
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "firmware" / "JazAI_Companion"
 SKETCH = (FW / "JazAI_Companion.ino").read_text(encoding="utf-8")
@@ -83,8 +85,7 @@ class Sketch(unittest.TestCase):
         self.assertIn("if (settingsOpen) lastActivity = now;", NETSETUP)
 
     def test_pins_and_config(self):
-        self.assertRegex(PINS, r"#define TP_INT 11")
-        self.assertRegex(PINS, r"#define TP_RST 2")
+        self.assertEqual((board_pins(175)["TP_INT"], board_pins(175)["TP_RST"]), (11, 2))
         for name in ("FALLBACK_AFTER_MS", "TOUCH_MIRROR_X", "TOUCH_MIRROR_Y"):
             self.assertIn(name, CONFIG)
 

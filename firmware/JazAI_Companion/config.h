@@ -2,11 +2,7 @@
 // Settings you may want to change. Everything else (Wi-Fi, PC address, pairing token)
 // is stored on the board itself, so you do not need to edit this file to set up.
 
-#if JAZAI_BOARD == 206
-#define DEVICE_NAME      "JazAI Watch"
-#else
-#define DEVICE_NAME      "JazAI Board"
-#endif
+#define DEVICE_NAME      (board->device)   // "JazAI Board" or "JazAI Watch"
 #define SERVER_PORT      3920          // JazAI companion link port
 
 #define SPEAKER_VOLUME   80            // 0 - 100
@@ -40,8 +36,4 @@
 #define TOUCH_MIRROR_Y    true
 
 // The home screen a new board starts with: LAYOUT_FACE, LAYOUT_CLOCK, LAYOUT_STATUS or LAYOUT_WORDS (you can swipe)
-#if JAZAI_BOARD == 206
-#define LAYOUT_DEFAULT LAYOUT_CLOCK
-#else
-#define LAYOUT_DEFAULT LAYOUT_FACE
-#endif
+#define LAYOUT_DEFAULT   (board->round ? LAYOUT_FACE : LAYOUT_CLOCK)

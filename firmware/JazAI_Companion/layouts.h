@@ -102,15 +102,14 @@ static inline int wrapWords(const char *text, int width, char lines[][WORDS_MAX 
 
 // How wide something may be at height y and stay on the glass.
 static inline int glassWidth(int y) {
-#if SCREEN_ROUND
+  if (SCREEN_ROUND) {
   float r = LCD_WIDTH / 2.0f, d = y - LCD_HEIGHT / 2.0f, q = r * r - d * d;
   return q > 0 ? (int)(2.0f * sqrtf(q)) - 28 : 0;
-#else
+  }
   int edge = y < LCD_HEIGHT / 2 ? y : LCD_HEIGHT - 1 - y;        // the watch glass has round corners of about 80 pixels
   if (edge >= 80) return LCD_WIDTH - 28;
   float d = 80.0f - edge, q = 80.0f * 80.0f - d * d;
   return LCD_WIDTH - 28 - 2 * (int)(80.0f - (q > 0 ? sqrtf(q) : 0));
-#endif
 }
 
 // ------------------------------------------------------------------ shapes
@@ -198,7 +197,7 @@ static inline void noteLine(const HomeView &v, int y) {
 // `miniFace(x, y, size)` draws the live face with its middle at (x, y).
 typedef void (*MiniFace)(int x, int y, float size);
 
-static const int DOTS_Y = LCD_HEIGHT - 62;
+#define DOTS_Y (LCD_HEIGHT - 62)
 
 static inline void layoutClock(const HomeView &v, MiniFace face) {
   bool tall = !SCREEN_ROUND;

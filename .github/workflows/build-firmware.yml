@@ -1,8 +1,8 @@
 name: Build companion firmware
 
 # Manual: Actions > Build companion firmware > Run workflow.
-# Builds firmware/JazAI_Companion for both boards (the round Waveshare ESP32-S3-Touch-AMOLED-1.75C and the
-# ESP32-S3-Touch-AMOLED-2.06 watch) and uploads one flashable file for each.
+# Builds firmware/JazAI_Companion and uploads one flashable file that runs on both boards: the round Waveshare
+# ESP32-S3-Touch-AMOLED-1.75C and the ESP32-S3-Touch-AMOLED-2.06 watch.
 
 on:
   workflow_dispatch:
@@ -46,22 +46,16 @@ jobs:
           grep -c "ESP_ARDUINO_VERSION_MINOR >= 3" "$HOME/Arduino/libraries/GFX_Library_for_Arduino/src/databus/Arduino_ESP32SPI.cpp"
           test -f "$HOME/Arduino/libraries/SensorLib/src/TouchDrvCSTXXX.hpp"
 
-      - name: Compile for both boards
+      - name: Compile (one file for both boards; it finds out which one it is on)
         run: |
           mkdir -p dist
-          build() {   # board number, file name
-            arduino-cli compile \
-              --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc" \
-              --warnings default \
-              --build-property "compiler.cpp.extra_flags=-DJAZAI_BOARD=$1" \
-              --build-property "compiler.c.extra_flags=-DJAZAI_BOARD=$1" \
-              --output-dir "build-$1" \
-              firmware/JazAI_Companion
-            cp "build-$1/JazAI_Companion.ino.merged.bin" "dist/$2"
-            (cd dist && sha256sum "$2" > "$2.sha256" && cat "$2.sha256")
-          }
-          build 175 JazAI_Companion.merged.bin
-          build 206 JazAI_Watch.merged.bin
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc" \
+            --warnings default \
+            --output-dir build \
+            firmware/JazAI_Companion
+          cp build/JazAI_Companion.ino.merged.bin dist/JazAI_Companion.merged.bin
+          (cd dist && sha256sum JazAI_Companion.merged.bin > JazAI_Companion.merged.bin.sha256 && cat JazAI_Companion.merged.bin.sha256)
           ls -l dist
 
       - uses: actions/upload-artifact@v7

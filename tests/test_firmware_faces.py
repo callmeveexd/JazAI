@@ -47,7 +47,7 @@ class Files(unittest.TestCase):
                        "C_AMBER", "C_CHEEK"):
             self.assertLess(SKETCH.index("#define %s " % colour), include, colour)
         self.assertLess(SKETCH.index("PenT<Arduino_Canvas> *gfx"), include)
-        self.assertLess(SKETCH.index("const int CX"), include)
+        self.assertLess(SKETCH.index("int CX = "), include)
 
     def test_colours_the_header_uses_are_all_defined(self):
         defined = set(re.findall(r"#define (C_[A-Z]+) ", SKETCH))

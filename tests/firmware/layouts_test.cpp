@@ -42,14 +42,13 @@ static void mini(int x, int y, float size) { pen.place(CX, FACE_CY, x, y, size, 
 
 static bool onGlass(int x, int y) {
   if (x < 0 || y < 0 || x >= LCD_WIDTH || y >= LCD_HEIGHT) return false;
-#if SCREEN_ROUND
-  float dx = x - LCD_WIDTH / 2.0f, dy = y - LCD_HEIGHT / 2.0f;
-  return dx * dx + dy * dy <= (LCD_WIDTH / 2.0f) * (LCD_WIDTH / 2.0f);
-#else
+  if (SCREEN_ROUND) {
+    float dx = x - LCD_WIDTH / 2.0f, dy = y - LCD_HEIGHT / 2.0f;
+    return dx * dx + dy * dy <= (LCD_WIDTH / 2.0f) * (LCD_WIDTH / 2.0f);
+  }
   int ex = min(x, LCD_WIDTH - 1 - x), ey = min(y, LCD_HEIGHT - 1 - y);
   if (ex >= 80 || ey >= 80) return true;
   return (80 - ex) * (80 - ex) + (80 - ey) * (80 - ey) <= 80 * 80;
-#endif
 }
 
 static void done(const char *name) {
@@ -68,7 +67,7 @@ static void done(const char *name) {
   long lost = 0;                                                   // lit pixels in the corners that the glass covers
   for (int y = 0; y < LCD_HEIGHT; y++) for (int x = 0; x < LCD_WIDTH; x++) if (raster.px[y * LCD_WIDTH + x] && !onGlass(x, y)) lost++;
   if (lost && strncmp(name, "settings", 8)) { printf("FAIL %s: %ld lit pixels under the frame\n", name, lost); failures++; }
-  if (folder) { char p[300]; snprintf(p, sizeof(p), "%s/%d-%s.ppm", folder, JAZAI_BOARD, name); raster.save(p); }
+  if (folder) { char p[300]; snprintf(p, sizeof(p), "%s/%d-%s.ppm", folder, board->id, name); raster.save(p); }
 }
 
 static HomeView view() {
@@ -200,12 +199,10 @@ int main(int argc, char **argv) {
       pen.reset();
       char n[24]; snprintf(n, sizeof(n), "full%d", from);
       const char *f = folder; if (i != 5 || from != to) folder = nullptr;
-#if SCREEN_ROUND
-      if (faceKind < 4) for (const TextBox &b : raster.texts) {      // the answer must not touch the ring
+      if (SCREEN_ROUND && faceKind < 4) for (const TextBox &b : raster.texts) {      // the answer must not touch the ring
         float dx = max(fabsf(b.x - LCD_WIDTH / 2.0f), fabsf(b.x + b.w - LCD_WIDTH / 2.0f)), dy = b.y + b.h - LCD_HEIGHT / 2.0f;
         CHECK(dx * dx + dy * dy < 211.0f * 211.0f);
       }
-#endif
       done(n);
       folder = f;
     }

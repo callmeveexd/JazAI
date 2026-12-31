@@ -6,6 +6,8 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- One companion firmware for watch and round board, vector face art and JazAI Raz for Raspberry Pi (not yet tried on real hardware).
+
 - **Early Linux and macOS versions.** One small module now holds every difference between systems (data folders, programs, starting and stopping services, opening folders, volume keys, hardware checks). `setup/install-linux.sh` and `setup/install-macos.sh` install JazAI into your own account without administrator rights, and a new test workflow runs the tests on Windows, Linux and macOS. Windows behaves exactly as before. Linux has been tried in a clean test environment and macOS has not been run on a Mac. Speech setup, a bundled Ollama and a signed macOS app are not done. See `docs/linux.md` and `docs/macos.md`.
 - **Terms of Use.** Setup (the Windows installer, its Repair and Update window, and the Linux and macOS scripts) now shows `setup/TERMS.txt` and asks you to type AGREE before it installs or updates anything. `--yes` does not accept the terms; `--accept-terms` does. Your agreement is saved on your computer as a version number and a time, nothing else. The terms cover no malicious use, your own responsibility for your computer and actions, a request that developers publish their changes as a fork, and third-party arbitration for disputes.
 - **Smoother setup.** A dropped connection while downloading now ends with a plain message instead of a traceback, the Python installer's result is checked, and setup prints where its log is. A setup test that could download a real installer was fixed earlier in 0.1.10.

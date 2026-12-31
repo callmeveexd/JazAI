@@ -75,13 +75,11 @@ static void thickLine(int x0, int y0, int x1, int y1, int radius, uint16_t color
 
 static void ring(uint16_t color, float extra) {
   int r = 214 + (int)(extra * 10);
-#if !SCREEN_ROUND
-  if (!gfx->mini) {                                  // the watch glass is a rounded rectangle: the ring follows its edge
+  if (!SCREEN_ROUND && !gfx->mini) {                                  // the watch glass is a rounded rectangle: the ring follows its edge
     int in = 12 - (int)(extra * 10);
     for (int k = 0; k < 4; k++) gfx->c->drawRoundRect(in + k, in + k, LCD_WIDTH - 2 * (in + k), LCD_HEIGHT - 2 * (in + k), 76 - k, color);
     return;
   }
-#endif
   int lines = gfx->mini ? 9 : 4;
   if (gfx->mini) r = min(r, (int)((LCD_WIDTH / 2 - 4) / gfx->k));      // a large round face still fits the narrower watch
   for (int k = 0; k < lines; k++) gfx->drawCircle(CX, FACE_CY, r - k, color);
