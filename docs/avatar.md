@@ -1,6 +1,6 @@
 # Your own avatar
 
-Settings > Avatar > **Change avatar...**
+Settings > Voice / Persona > Avatar > **Change avatar...**
 
 - **My own picture:** PNG, JPG, GIF (animated too), BMP or WebP, up to 8 MB and 4096 pixels a side. Show it in a
   circle, a rounded square, or with no frame (a PNG with a clear background keeps its own outline).

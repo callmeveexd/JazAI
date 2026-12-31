@@ -10,7 +10,7 @@ Ask JazAI how a public website is built, in the chat or by voice:
 JazAI downloads that one page and writes a short report: the framework or site builder, graphics (three.js, canvas), motion (GSAP and similar), hosting and delivery (Cloudflare, Vercel...), tracking, fonts, how many scripts, stylesheets and images the page holds, and which security headers it sends.
 
 **How it stays safe**
-- The first time for each website, JazAI asks you. Your Yes is remembered for that site only (Settings > Commands > Forget saved approvals clears it).
+- The first time for each website, JazAI asks you. Your Yes is remembered for that site only (Settings > Folder Access > Commands > Forget saved approvals clears it).
 - It reads only the HTML and the response headers of one page. It never runs the page's scripts, never signs in and never follows links.
 - It only opens http or https addresses on the normal ports, and refuses anything that is not on the public internet: your own computer, your home network and cloud metadata addresses, including after a redirect.
 - It reads at most 2 MB and waits at most 10 seconds.

@@ -43,13 +43,14 @@ from app.core import voice_client
 from app.core import commands
 from app.core import terms
 from app.core import updater
+from app.ui import settings_page
 from app.ui import terms_dialog
 from app.core import persona
 from app.core import companion
 from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
-from app.core import guide_lookup, help_tools, subtasks, web_lookup, web_research, zim_library
+from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library
 from app.ui import web_research_panel
 from app.ui.browser_page import BrowserPage, DownloadRow
 from app.ui import ui_text
@@ -334,6 +335,10 @@ class FunctionWorker(QThread):
             self.failed.emit(str(error))
 
 
+MAX_LISTED = 8             # Kiwix results numbered in the chat
+WIKI_OFF = "Kiwix %s are switched off. You can allow them in Settings > Wiki."
+
+
 def from_device(window):
     """The line an approval box ends with when a companion device sent the request."""
     if getattr(window, "companion_asking", None) is None:
@@ -432,8 +437,7 @@ class JazAIWindow(QMainWindow):
         for name, index in [
             ("Chat", 0),
             ("Brain", 1),
-            ("System Monitor", 2),
-            ("Settings", 3), ("Knowledge Library", 4), ("Browser", 5)
+            ("Settings", 2), ("Knowledge Library", 3), ("Browser", 4)
         ]:
             button = QPushButton(name)
             button.setCheckable(True)
@@ -448,7 +452,6 @@ class JazAIWindow(QMainWindow):
 
         self.create_chat_page()
         self.create_brain_page()
-        self.create_monitor_page()
         self.create_settings_page()
         self.create_knowledge_page()
         self.create_browser_page()
@@ -628,33 +631,6 @@ class JazAIWindow(QMainWindow):
         if self.pages.currentIndex() == 1:
             self.brain_page.reload()
 
-    def create_monitor_page(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-
-        title = QLabel("System Monitor")
-        title.setStyleSheet("font-size: 24px; font-weight: bold;")
-
-        self.service_labels = [
-            QLabel("Ollama: Checking"),
-            QLabel("Hindsight: Checking")
-        ]
-
-        refresh = QPushButton("Check Services")
-        refresh.clicked.connect(self.check_services)
-
-        layout.addWidget(title)
-
-        for label in self.service_labels:
-            layout.addWidget(label)
-
-        layout.addWidget(refresh)
-        layout.addStretch()
-
-        self.pages.addWidget(page)
-        self.checking_services = False
-        self.check_services()
-
     def create_knowledge_page(self):
         from app.core.knowledge_library import KnowledgeLibrary
         self.knowledge_library = KnowledgeLibrary()
@@ -687,13 +663,14 @@ class JazAIWindow(QMainWindow):
         layout.addWidget(self.zim_downloads)
         layout.addWidget(self.knowledge_query)
         layout.addLayout(row)
-        self.add_obsidian_controls(layout)
         layout.addWidget(self.knowledge_results)
         layout.addWidget(self.knowledge_status)
         self.pages.addWidget(page)
         self.refresh_knowledge_status()
 
     def refresh_knowledge_status(self):
+        if hasattr(self, "wiki_files"):
+            self.wiki_files.setText(settings_page.archive_list())
         if hasattr(self, "knowledge_library"):
             stats = self.knowledge_library.stats()
             self.knowledge_status.setText(
@@ -732,16 +709,22 @@ class JazAIWindow(QMainWindow):
         self.knowledge_task(lambda _progress: self.knowledge_library.search(query, 12), done,
                             lambda error: QMessageBox.critical(self, "Knowledge search failed", error))
 
-    def search_kiwix_catalog(self, *_clicked, offer=False, asked=None):
+    def search_kiwix_catalog(self, *_clicked, offer=False, asked=None, several=False):
         query = self.knowledge_query.text().strip()
         if not query:
             QMessageBox.information(self, "Kiwix Catalog", "Enter a search phrase first.")
+            return
+        if not zim_library.load_permissions()["search"]:
+            self.knowledge_results.setPlainText(WIKI_OFF % "catalog searches")
+            if offer:
+                self.tell_zim(WIKI_OFF % "catalog searches", asked)
             return
         self.knowledge_results.setPlainText("Searching Kiwix catalog...")
 
         def done(rows):
             items = [item for item in map(zim_library.catalog_item, rows) if item]
             self.zim_downloads.show_items(items)
+            self.zim_list = items[:MAX_LISTED]                  # what "download 2" means
             best = zim_library.best_item(items, query)
             if best is not None:
                 self.zim_downloads.select(best)
@@ -752,7 +735,7 @@ class JazAIWindow(QMainWindow):
             self.knowledge_results.setPlainText("\n\n".join(blocks) or "No catalog matches found.")
             if offer:
                 # Not from inside this callback: a question box would keep the search buttons greyed out.
-                QTimer.singleShot(0, lambda: self.offer_zim(best, asked))
+                QTimer.singleShot(0, lambda: self.offer_found(best, asked, several))
 
         def failed(error):
             self.knowledge_results.setPlainText("Kiwix catalog request failed. Check internet access.\n" + error)
@@ -771,6 +754,7 @@ class JazAIWindow(QMainWindow):
         self.knowledge_results.setPlainText("Importing. This can take several minutes; you can keep using JazAI.")
 
         def done(count):
+            self.remember_learned("the .zim archive %s (%d articles)" % (Path(path).name, count))
             self.knowledge_results.setPlainText(
                 "Imported %d articles. All imported material remains unverified." % count)
             self.refresh_knowledge_status()
@@ -1019,43 +1003,10 @@ class JazAIWindow(QMainWindow):
         )
 
     def create_settings_page(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-
-        title = QLabel("Settings")
-        title.setStyleSheet("font-size: 24px; font-weight: bold;")
-
-        info = QLabel(
-            "Memory: Hindsight\n"
-            "Voice: push-to-talk (needs the voice add-on)\n"
-            "Ollama: localhost:11434\n"
-            "Hindsight: localhost:8888"
-        )
-
-        self.settings_observation_status = QLabel()
-
-        layout.addWidget(title)
-        layout.addWidget(info)
-        layout.addWidget(self.settings_observation_status)
-        self.add_model_controls(layout)
-        self.add_voice_controls(layout)
-        self.add_persona_controls(layout)
-        self.add_avatar_controls(layout)
-        self.add_command_controls(layout)
-        self.add_web_controls(layout)
-        self.add_companion_controls(layout)
-        self.add_calendar_controls(layout)
-        self.add_home_controls(layout)
-        self.add_update_controls(layout)
-        layout.addStretch()
-
-        from PySide6.QtWidgets import QScrollArea
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(page)
-        self.pages.addWidget(scroll)
+        self.pages.addWidget(settings_page.build(self))
+        self.update_observation_button()
+        self.checking_services = False
+        self.check_services()
 
     def add_avatar_controls(self, layout):
         heading = QLabel("Avatar")
@@ -1130,15 +1081,21 @@ class JazAIWindow(QMainWindow):
             reply = ("The .zim importer is a checkbox: open JazAI Setup, choose Extras and tick .zim file import. "
                      "Then use Import Existing ZIM on the Knowledge Library page.")
         elif request.kind == "which":
-            reply = "Which one? Say what it is about, for example: grab ifixit english zim."
+            reply = "Which one? Say what it is about, like for example \"grab ifixit english zim\"."
+        elif request.kind == "learned":
+            library = getattr(self, "knowledge_library", None)
+            reply = guide_lookup.learned(library.sources() if library else [], zim_library.archives(library))
+        elif request.kind == "pick":
+            reply = self.pick_zims(request.query)
         elif request.kind == "catalog":
             reply = "Searching the Kiwix catalog..."
-            self.change_page(4)
+            self.change_page(3)
             self.knowledge_query.setText(request.query)
             asked = getattr(self, "companion_asking", None)
             if asked is not None:
                 self.companion_asking = None            # a device is answered when the search is done
-            self.search_kiwix_catalog(offer=True, asked=asked)
+            several = bool(re.search(r"\b(?:wikis|zims|zim files|zim archives)\b", message, re.I))
+            self.search_kiwix_catalog(offer=True, asked=asked, several=several)
         else:
             reply = "Searching your files..."
             asked = getattr(self, "companion_asking", None)
@@ -1151,8 +1108,14 @@ class JazAIWindow(QMainWindow):
         self.say("JazAI", "#8fd694", reply)
         return True
 
+    def remember_learned(self, what):
+        """With conversation saving on, keep a memory of what was added. In the background: memory can be slow."""
+        if self.engine.observation_enabled and hasattr(self, "run_voice_task"):
+            self.run_voice_task(lambda _progress: self.engine.note_learned(what), lambda _done: None, lambda _error: None)
+
     def guide_done(self, found, asked=None):
         if found.body:
+            self.last_web_page = None           # "save that" must not keep some older web page instead
             self.browser_page.show_text(found.title, found.body, found.source)
         text = found.text
         self.last_command_reply = text
@@ -1167,6 +1130,40 @@ class JazAIWindow(QMainWindow):
         self.say("JazAI", "#8fd694", text)
         if asked is not None:
             self.companion_answer(asked, text)
+
+    def offer_found(self, best, asked=None, several=False):
+        """List what the catalog really has, numbered; for one archive also ask to download the closest."""
+        listed = getattr(self, "zim_list", [])
+        if not listed:
+            self.tell_zim("The Kiwix catalog has nothing for that. Try other words.", asked)
+            return
+        lines = "\n".join("%d. %s (%s) [%s]" % (n, i["title"], zim_library.size_text(i["size"]), i["name"])
+                          for n, i in enumerate(listed, 1))
+        how = "Download them from JazAI on the PC." if asked is not None else \
+            "Say download and the numbers, like for example \"download 1\" or \"download 1-3\"."
+        self.say("JazAI", "#8fd694", "Kiwix has these:\n%s\n%s" % (lines, how))
+        if asked is not None:
+            self.companion_answer(asked, "I found %d archives. %s" % (len(listed), how))
+        elif best is not None and not several:
+            self.offer_zim(best)
+
+    def pick_zims(self, text):
+        """"download 1-3": numbers from the last Kiwix list, never from anything the AI model wrote."""
+        listed = getattr(self, "zim_list", [])
+        if not listed:
+            return "I have no Kiwix list to pick from yet. Type it like for example \"find zim for survival\"."
+        if getattr(self, "companion_asking", None) is not None:
+            return "Downloads are started from JazAI on the PC."
+        if getattr(self, "zim_stop", None) is not None:
+            return "A download is already running. Ask again when it is done."
+        numbers = guide_lookup.picked_numbers(text, len(listed))
+        if not numbers or any(not 1 <= n <= len(listed) for n in numbers):
+            return "The list has numbers 1 to %d." % len(listed)
+        items = [listed[n - 1] for n in numbers if not (zim_library.FOLDER / listed[n - 1]["name"]).is_file()]
+        if not items:
+            return "You already have those."
+        QTimer.singleShot(0, lambda: self.download_zim(*items))      # after this reply is on the screen
+        return "Answer the box to download %d archive%s." % (len(items), "" if len(items) == 1 else "s")
 
     def offer_zim(self, item, asked=None):
         """After "grab ... zim": say what was found and, on this PC, ask to download it."""
@@ -1183,17 +1180,39 @@ class JazAIWindow(QMainWindow):
                 item["title"], zim_library.size_text(item["size"])))
             self.download_zim(item)
 
-    def download_zim(self, item):
-        """Only ever reached from the Download button, and asks once more with the size."""
+    def download_zim(self, item, *more):
+        """Asks first, with every name and size; several archives are then downloaded one after another."""
+        if not zim_library.load_permissions()["download"]:
+            self.knowledge_status.setText(WIKI_OFF % "downloads")
+            self.say("JazAI", "#8fd694", WIKI_OFF % "downloads")
+            return
         if getattr(self, "zim_stop", None) is not None:
             self.knowledge_status.setText("A download is already running.")
             return
+        if more:
+            items = (item,) + more
+            total = sum(i["size"] for i in items)
+            unknown = " plus some of unknown size" if any(i["size"] <= 0 for i in items) else ""
+            title = "Download these %d archives?" % len(items)
+            what = "%s\n\nTotal: %s%s. They come" % ("\n".join(
+                "%s (%s)" % (i["name"], zim_library.size_text(i["size"])) for i in items),
+                zim_library.size_text(total), unknown)
+            checked = "are checked against Kiwix's checksums. Each archive keeps its own license."
+        else:
+            title = "Download this archive?"
+            what = "%s\n%s\n\nSize: %s. It comes" % (item["title"], item["name"], zim_library.size_text(item["size"]))
+            checked = "is checked against Kiwix's checksum. The archive keeps its own license."
         answer = QMessageBox.question(
-            self, "Download this archive?",
-            "%s\n%s\n\nSize: %s. It comes from download.kiwix.org or one of its mirrors and is checked against Kiwix's "
-            "checksum. The archive keeps its own license." % (item["title"], item["name"], zim_library.size_text(item["size"])))
+            self, title, "%s from download.kiwix.org or one of its mirrors and %s" % (what, checked))
         if answer != QMessageBox.Yes:
             return
+        if getattr(self, "zim_stop", None) is not None:         # another box was answered while this one was open
+            self.knowledge_status.setText("A download is already running.")
+            return
+        self.run_download(item, list(more))
+
+    def run_download(self, item, waiting):
+        """Only ever reached from download_zim, after you said yes."""
         stop = self.zim_stop = threading.Event()
         self.zim_downloads.running(True)
         library = self.knowledge_library
@@ -1208,18 +1227,25 @@ class JazAIWindow(QMainWindow):
 
         def done(result):
             path, count, problem = result
+            self.remember_learned("the Kiwix archive \"%s\" (%s)" % (item["title"], path.name))
             self.zim_stop = None
             self.zim_downloads.running(False)
             self.knowledge_status.setText(
                 "Saved %s. %s" % (path.name, problem if problem else "%d articles added; the whole file can be searched." % count))
             self.say("JazAI", "#8fd694", "I saved %s. %s" % (
                 path.name, "It could not be read yet: " + problem if problem else "You can ask me for guides from it now."))
+            if waiting and stop.is_set():
+                self.say("JazAI", "#8fd694", "Not downloaded: %s" % ", ".join(i["name"] for i in waiting))
+            elif waiting and not self.closing:
+                self.run_download(waiting[0], waiting[1:])
 
         def failed(error):
             self.zim_stop = None
             self.zim_downloads.running(False)
             self.knowledge_status.setText(str(error))
             self.say("JazAI", "#8fd694", str(error))
+            if waiting:
+                self.say("JazAI", "#8fd694", "Not downloaded: %s" % ", ".join(i["name"] for i in waiting))
 
         def report(text):
             self.knowledge_status.setText(text)
@@ -1595,8 +1621,9 @@ class JazAIWindow(QMainWindow):
         if who == "JazAI":
             text = ui_text.t(text)
         safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        # Indentation is kept, so that code copied from the chat still runs.
-        safe = re.sub(r"(?m)^[ \t]+", lambda m: "&nbsp;" * len(m.group(0).expandtabs(4)), safe).replace("\n", "<br>")
+        # Indentation and runs of spaces are kept, so that code copied from the chat still runs.
+        safe = re.sub(r"(?m)^ +", lambda m: "&nbsp;" * len(m.group(0)), safe.replace("\t", "    "))
+        safe = re.sub(r" {2,}", lambda m: "&nbsp;" * (len(m.group(0)) - 1) + " ", safe).replace("\n", "<br>")
         self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, ui_text.markup(who), safe))
         if who == "JazAI":
             self.last_answer = text
@@ -1639,7 +1666,8 @@ class JazAIWindow(QMainWindow):
             answer = QMessageBox.question(
                 self, "Allow this action?",
                 "JazAI wants to save notes into the folder \"" + folder + "\" of your vault:\n" + vault + "\n\n"
-                "It only creates new files there. If you choose Yes, it will not ask again for this folder.",
+                "It only creates new files there. If you choose Yes, it will not ask again for this folder."
+                + from_device(self),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer == QMessageBox.Yes:
                 approved = commands.load_approved()
@@ -1669,8 +1697,15 @@ class JazAIWindow(QMainWindow):
     # ---- sub tasks: one job split into steps for the local model; text only, nothing is run ----
     def handle_subtasks(self, message, job):
         self.say("You", "#79b8ff", message)
+        device = getattr(self, "companion_asking", None) is not None
+
+        def note(text):
+            keep = getattr(self, "last_answer", "")     # progress is not what "save that" means
+            self.say("JazAI", "#8fd694", text)
+            self.last_answer = keep
+
         if getattr(self, "subtask_stop", None) is not None:
-            reply = "I am still on the last sub tasks. Say stop tasks to end them."
+            reply = "I am still on the last sub tasks. To end them, type it like for example \"stop tasks\"."
         else:
             stop = self.subtask_stop = threading.Event()
             reply = "I will split this into sub tasks and work through them. On this computer that can take several minutes."
@@ -1685,11 +1720,12 @@ class JazAIWindow(QMainWindow):
                 self.set_hud("ready")
                 _steps, answer = result
                 if answer is None:
-                    self.say("JazAI", "#8fd694", "I stopped the sub tasks.")
+                    note("I stopped the sub tasks.")
                     return
                 self.engine.note_exchange(message, answer)
                 self.say("JazAI", "#8fd694", answer)
-                self.speak_reply("The sub tasks are done.")
+                if not device:
+                    self.speak_reply("The sub tasks are done.")
 
             def failed(error):
                 self.subtask_stop = None
@@ -1698,13 +1734,23 @@ class JazAIWindow(QMainWindow):
 
             self.set_hud("thinking")
             worker = self.run_voice_task(work, done, failed)
-            worker.progress.connect(lambda text: self.say("JazAI", "#8fd694", text))
+            worker.progress.connect(note)
+            if device:
+                reply += " The answer will appear on the computer, not on this device."
+        self.last_command_reply = reply
+        note(reply)
+        return True
+
+    def handle_skill(self, message, reply):
+        self.say("You", "#79b8ff", message)
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
+        self.speak_reply(reply.split("\n")[0])
         return True
 
     def try_command(self, message):
-        if help_tools.asked(message, self.engine.persona_settings["name"]):
+        name = self.engine.persona_settings["name"]
+        if help_tools.asked(message, name):
             self.say("You", "#79b8ff", message)
             self.last_command_reply = help_tools.text()
             self.say("JazAI", "#8fd694", self.last_command_reply)     # shown, not read aloud: it is long
@@ -1715,35 +1761,42 @@ class JazAIWindow(QMainWindow):
             self.last_command_reply = "Stopping after the step I am on."
             self.say("JazAI", "#8fd694", self.last_command_reply)
             return True
-        job = subtasks.parse(message, self.engine.persona_settings["name"])
+        job = subtasks.parse(message, name)
         if job is not None:
             return self.handle_subtasks(message, job)
-        note = obsidian_write.parse(message, self.engine.persona_settings["name"])
+        note = obsidian_write.parse(message, name)
         if note is not None:
             return self.handle_note(message, note)
-        reminder = reminders.parse(message, datetime.now(), self.engine.persona_settings["name"])
+        reminder = reminders.parse(message, datetime.now(), name)
+        if reminder is None or reminder.kind != "add":      # "remind me ... to add milk to my list at 5" stays a reminder
+            listed = skills.list_answer(message, name)
+            if listed is not None:
+                return self.handle_skill(message, listed)
         if reminder is not None:
             return self.handle_reminder(message, reminder)
-        question = agenda.parse(message, datetime.now(), self.engine.persona_settings["name"])
+        question = agenda.parse(message, datetime.now(), name)
         if question is not None:
             return self.handle_calendar(message, question)
         change = home_actions.parse(message, home.load()["entities"], home_actions.load_control()["control"],
-                                    self.engine.persona_settings["name"])
+                                    name)
         if change is not None:
             return self.handle_home_action(message, change)
-        asked_home = home.parse(message, home.load()["entities"], self.engine.persona_settings["name"])
+        asked_home = home.parse(message, home.load()["entities"], name)
         if asked_home is not None:
             return self.handle_home(message, asked_home)
         site = teardown.parse(message)
         if site is not None:
             return self.handle_teardown(message, site)
-        guide = guide_lookup.parse(message, self.engine.persona_settings["name"])
+        guide = guide_lookup.parse(message, name)
         if guide is not None:
             return self.handle_guide(message, guide)
-        lookup = web_lookup.parse(message)
+        lookup = web_lookup.parse(message, name)
         if lookup is not None:
             return self.handle_web_lookup(message, lookup)
-        action = commands.parse(message, commands.load_targets(), self.engine.persona_settings["name"])
+        reply = skills.answer(message, name)
+        if reply is not None:
+            return self.handle_skill(message, reply)
+        action = commands.parse(message, commands.load_targets(), name)
         if action is None:
             return False
 
@@ -2131,6 +2184,8 @@ class JazAIWindow(QMainWindow):
         self.set_hud("ready")
         if outcome.page is not None:
             self.last_web_page = outcome.page
+            if outcome.keep:
+                outcome.text += "\n" + self.save_last_web_page()
         text = outcome.text
         self.last_command_reply = text
         self.say("JazAI", "#8fd694", text)
@@ -2153,6 +2208,8 @@ class JazAIWindow(QMainWindow):
             return "I have not read a page to save. Ask me to look something up first."
         if not self.engine.observation_enabled:
             return "Observation Lock is on, so I did not save anything."
+        if not zim_library.load_permissions()["save"]:
+            return WIKI_OFF % "saving articles"
         library = getattr(self, "knowledge_library", None)
         if library is None:
             return "The Knowledge Library is not available right now."
@@ -2164,6 +2221,7 @@ class JazAIWindow(QMainWindow):
             return "I could not save that page."
         if hasattr(self, "refresh_knowledge_status"):
             self.refresh_knowledge_status()
+        JazAIWindow.remember_learned(self, "the article \"%s\" from %s" % (page.title or page.host, page.url))
         return "Saved \"%s\" to your Knowledge Library. It is marked unverified." % (page.title or page.host)
 
     def add_command_controls(self, layout):

@@ -27,7 +27,7 @@ What it does:
 
 ## What works differently
 
-- **Updates:** the installed copy is built to update itself (**Settings > Updates**). The folder swap is covered by tests, but a full update has not been tried end to end yet.
+- **Updates:** the installed copy is built to update itself (**Settings > About > Updates**). The folder swap is covered by tests, but a full update has not been tried end to end yet.
 - **Voice commands:** programs open with `open -a` (TextEdit, Calculator, Preview and Finder are the starting list), folders with `open`. Volume is changed through AppleScript. Play, pause and skip control the Music app only.
 - **Speech (voice)** is not set up by the installer script yet. The companion board needs it to talk.
 - Apple Silicon graphics use shared memory; the model advisor counts your total memory and does not yet treat the graphics chip separately.

@@ -196,8 +196,8 @@ class AnswerTests(Base):
         self.assertIn("Could not use", text)
 
     def test_no_sources_means_set_up_instructions(self):
-        self.assertIn("Settings > Calendar", self.today([]))
-        self.assertIn("Settings > Calendar", self.today(""))
+        self.assertIn("Settings > Internet Access > Calendar", self.today([]))
+        self.assertIn("Settings > Internet Access > Calendar", self.today(""))
 
 
 if __name__ == "__main__":

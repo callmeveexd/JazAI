@@ -6,6 +6,28 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+Tested with automated tests on Linux, not yet on Windows.
+
+- **Common requests answered at once, without the AI model:** sums, percentages, tips and bill splitting, unit conversions, shopping and to-do lists, date questions, coins and dice.
+- **Fixed in sub tasks:** long results are shown whole instead of being cut; a request with no task no longer starts one; progress lines no longer replace what "save that" saves; a companion device is told the answer appears on the computer.
+- **Fixed:** runs of spaces inside a line are kept, so copied code is not altered.
+- **Kiwix from chat:** "use kiwix to grab survival wikis" now searches the real catalog and lists numbered results; "download 1-3" asks once, then downloads them one after another. JazAI no longer leaves that to the AI model.
+- **Save a Wikipedia article from chat:** "save wiki first aid" reads it and keeps it in the Knowledge Library (needs internet lookups turned on).
+- **"What have you learned"** lists your .zim archives and saved articles. With conversation saving on, JazAI also remembers each addition.
+- Everyday words no longer pull unrelated saved articles into answers.
+- **Less mixing of old requests:** the model is told to ignore remembered requests you did not ask about. This may not stop it every time.
+- **More wordings understood:** alarms ("wake me in 10 minutes"), countdowns, volume, digits of pi and e, "what version are you", "what's new", "what can you do", "look up survival wiki".
+- **Fixed:** shopping-list requests are no longer taken as reminders, calendar or website requests; "the day after tomorrow" gives the right day; "every day" no longer sets a one-off reminder.
+- **Fixed:** ordinary chat no longer starts a Kiwix search, a Wikipedia save or sub tasks by accident.
+- Greetings and thanks are no longer saved to or searched in memory.
+- **Settings in five tabs:** Voice / Persona, Internet Access, Wiki, Folder Access and About. System Monitor moved into About, and the Obsidian buttons into Folder Access.
+- **New:** switches for Kiwix search, downloads and saving articles (Wiki tab), and adding or removing the folders JazAI can open (Folder Access tab).
+- **The Desktop and Start menu shortcuts use JazAI's icon** (`app-icon.png`). On an existing install, run JazAI Setup > Repair once after updating.
+- When JazAI explains how to use a command, it writes it as: like for example "find zim for first aid".
+- **Questions about JazAI** ("how do I change your voice") get fixed, checked answers, and the model is now told what the app can and cannot do.
+
 ## [0.2.2] - 2026-12-30
 
 - **Fixed:** catalog results had no Download button, because Kiwix's links are on `lb.download.kiwix.org`.

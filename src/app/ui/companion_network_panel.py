@@ -1,4 +1,4 @@
-"""Settings > Companion > Network: the port, the addresses a board can use, and the phone (internet) path.
+"""Settings > Internet Access > Companion > Network: the port, the addresses a board can use, and the phone (internet) path.
 
 The panel only edits the companion settings file and shows information. It never starts Tailscale and never runs
 the commands it displays; you type those yourself.

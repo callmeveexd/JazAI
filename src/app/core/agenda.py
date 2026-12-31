@@ -1,6 +1,6 @@
 """Calendar for JazAI: "what's on my calendar today?", "what's my next meeting?".
 
-JazAI reads one calendar file (.ics) that you choose in Settings > Calendar. Every calendar app can export one
+JazAI reads one calendar file (.ics) that you choose in Settings > Internet Access > Calendar. Every calendar app can export one
 (Google Calendar, Outlook, Apple Calendar, Thunderbird). There is no account, no sign-in and no internet access:
 the file is read on your computer each time you ask, so re-export it when you want newer events.
 
@@ -420,6 +420,8 @@ def parse(message: str, now: datetime, name: str = ""):
     for prefix in (("hey " + name.lower()), name.lower(), "hey", "ok", "okay", "please", "can you", "could you"):
         if prefix.strip() and text.startswith(prefix + " "):
             text = text[len(prefix):].strip()
+    if re.search(r"\b(shopping|grocery|groceries|to do|todo) list\b", text):
+        return None                                     # your lists are not on the calendar
     words = text.split()
     if not 2 <= len(words) <= 14 or words[0] not in OPENERS or DENY & set(words):
         return None
@@ -437,6 +439,8 @@ def parse(message: str, now: datetime, name: str = ""):
     if "weekend" in text:
         saturday = midnight + timedelta(days=(5 - midnight.weekday()) % 7)
         return Query("range", saturday, saturday + 2 * day, "this weekend")
+    if "day after tomorrow" in text:
+        return Query("range", midnight + 2 * day, midnight + 3 * day, "the day after tomorrow")
     if "tomorrow" in text:
         return Query("range", midnight + day, midnight + 2 * day, "tomorrow")
     if re.search(r"\b(today|tonight|this (morning|afternoon|evening))\b", text):
@@ -714,13 +718,13 @@ def gather_events(target):
             if source.kind == "url":
                 cached = cache_path(source.id)
                 if not cached.is_file():
-                    problems.append("%s has not synced yet. Open Settings > Calendar and press Sync now." % source.name)
+                    problems.append("%s has not synced yet. Open Settings > Internet Access > Calendar and press Sync now." % source.name)
                     continue
                 events += load_events(str(cached))
             else:
                 events += load_events(source.value)
         except FileNotFoundError:
-            problems.append("I cannot find the calendar file %s any more. Add it again in Settings > Calendar." % source.name)
+            problems.append("I cannot find the calendar file %s any more. Add it again in Settings > Internet Access > Calendar." % source.name)
         except (OSError, ValueError) as error:
             problems.append("I could not read %s: %s" % (source.name, error))
     return sources, events, problems
@@ -752,7 +756,7 @@ def respond(query: Query, now: datetime, target) -> str:
     """Answer from a calendar file path (older callers) or from a list of Source (files and online links)."""
     sources, events, problems = gather_events(target)
     if not sources:
-        return "I have no calendar yet. Open Settings > Calendar and add a calendar link or file from your calendar app."
+        return "I have no calendar yet. Open Settings > Internet Access > Calendar and add a calendar link or file from your calendar app."
     if problems and not events:
         return " ".join(problems)
     items = events_between(events, query.start, query.end)
@@ -780,7 +784,7 @@ def _answer(query: Query, now: datetime, items) -> str:
             last = s.date()
             lines.append(day_name(s, now) + ":")
         lines.append(("  " if multi_day else "") + line_for(s, e, ev))
-    if label in ("today", "tomorrow", "next week", "this week", "this weekend"):
+    if label in ("today", "tomorrow", "the day after tomorrow", "next week", "this week", "this weekend"):
         where_text = label
     elif label.startswith("the "):
         where_text = "in " + label

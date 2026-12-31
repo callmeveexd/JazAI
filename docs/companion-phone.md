@@ -39,7 +39,7 @@ If that is more exposure than you want, do not turn the phone path on.
 ### Set it up
 
 1. On the PC install Tailscale, sign in, and in the Tailscale admin console enable **HTTPS certificates** and allow **Funnel** for this PC (Tailscale's page on Funnel explains both).
-2. In JazAI, **Settings > Companion > Companion network**, tick **Allow the phone hotspot path**. It shows the three commands.
+2. In JazAI, **Settings > Internet Access > Companion > Companion network**, tick **Allow the phone hotspot path**. It shows the three commands.
 3. In a PowerShell window run the **start** command (`tailscale funnel --bg 3921`). `tailscale funnel status` shows your public name, like `pc-name.tail1234.ts.net`. (Public ports are limited to 443, 8443 and 10000; Funnel uses 443 by default.)
 4. On the board, **Edit networks on phone**: add a **Phone hotspot** network with your hotspot's name and password, PC address = that Tailscale name, port 443.
 5. With the board paired at home first (pairing never works over the internet), switch it off your home Wi-Fi or choose the phone hotspot network. It should show Connected.

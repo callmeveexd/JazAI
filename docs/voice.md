@@ -25,7 +25,7 @@ If the download stops with `CERTIFICATE_VERIFY_FAILED`, update JazAI and run the
 
 ## Choose a voice
 
-**Settings > Voice > Speaking voice** lists 28 stock English voices: 8 British and 20 American, women and men. **Emma** (British, woman) is the default. Pick one and press **Hear it** to preview it. The choice is saved, applies to spoken replies straight away, and is used by the companion device too.
+**Settings > Voice / Persona > Voice > Speaking voice** lists 28 stock English voices: 8 British and 20 American, women and men. **Emma** (British, woman) is the default. Pick one and press **Hear it** to preview it. The choice is saved, applies to spoken replies straight away, and is used by the companion device too.
 
 All of them are the stock Kokoro voices that come with the speech model, so nothing new is downloaded. The list shows English voices only because hearing is set to English. JazAI does not copy or imitate any real person's voice.
 

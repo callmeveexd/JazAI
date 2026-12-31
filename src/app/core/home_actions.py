@@ -136,7 +136,7 @@ def parse(text: str, entities: dict, control: set, name: str = "JazAI"):
             continue
         allowed = sorted(e for e in found if e in control)
         if not allowed:
-            return {"problem": "I may only read %s. Tick it under Settings > Home > What JazAI may control." % entities[sorted(found)[0]]}
+            return {"problem": "I may only read %s. Tick it under Settings > Internet Access > Home > What JazAI may control." % entities[sorted(found)[0]]}
         if len(allowed) > 1:
             return {"problem": "Several devices have that name (%s), so nothing was changed." % ", ".join(allowed)}
         service = "alarm_arm_" + (match.group("mode") or "away") if how == "arm" else _SERVICES[how]
@@ -160,7 +160,7 @@ def _connection():
     settings = home.load()
     token = home.load_token(settings["url"])
     if not settings["url"] or not token:
-        raise home.HomeError("Set up Home Assistant in Settings > Home first.")
+        raise home.HomeError("Set up Home Assistant in Settings > Internet Access > Home first.")
     return settings, token
 
 

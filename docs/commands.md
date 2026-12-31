@@ -12,7 +12,7 @@ You can type or say simple commands and JazAI does them directly, without asking
 
 ## Your list
 
-Settings > Commands > **Edit my apps, folders and sites** opens `commands.json`:
+Settings > Folder Access > Commands > **Edit my apps, folders and sites** opens `commands.json`:
 
 ```json
 {

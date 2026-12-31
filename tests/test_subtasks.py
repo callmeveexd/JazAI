@@ -5,6 +5,17 @@ from app.core import subtasks
 
 
 class SubtaskTests(unittest.TestCase):
+    def test_a_request_with_no_task_starts_nothing(self):
+        for said in ("use sub agents", "run subtasks.", "sub agent: ..."):
+            self.assertIsNone(subtasks.parse(said), said)
+
+    def test_long_results_are_never_cut(self):
+        long = "x" * (subtasks.KEPT_CHARS + 50) + "END"
+        replies = iter(["1. a\n2. b", long, "short"])
+        _steps, answer = subtasks.run("job", lambda i, r: next(replies))
+        self.assertIn(long, answer)
+        self.assertIn("short", answer)
+
     def test_what_starts_them(self):
         said = "simulate sub agent: task it with coding a small program that changes a button"
         self.assertEqual(subtasks.parse(said), "coding a small program that changes a button")

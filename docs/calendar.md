@@ -2,7 +2,7 @@
 
 JazAI can tell you what is on your Google, Outlook or Apple calendar. It needs no sign-in and no account permission: you give it a calendar's **private link** (or an exported file), and it reads that calendar on your computer. It can read events only. It can never add, change or delete one.
 
-## Add a calendar (Settings > Calendar)
+## Add a calendar (Settings > Internet Access > Calendar)
 
 **Add online calendar link...** and paste the link. It is hidden while you type, kept only on this computer, never written to JazAI's logs, and shown by name only. Online calendars refresh every 30 minutes and when you press **Sync now**. If you are offline, JazAI keeps answering from the last copy.
 
@@ -11,7 +11,7 @@ JazAI can tell you what is on your Google, Outlook or Apple calendar. It needs n
 Where to find the link (menu names change now and then):
 
 - **Google Calendar**: calendar.google.com > Settings (gear) > pick the calendar on the left > **Integrate calendar** > **Secret address in iCal format**. (Some work or school accounts have this turned off by the administrator.)
-- **Outlook.com / Microsoft 365**: Outlook on the web > Settings > Calendar > **Shared calendars** > **Publish a calendar** > choose the calendar and "Can view all details" > **Publish** > copy the **ICS** link. (Work or school accounts often cannot publish; then use a file export instead.)
+- **Outlook.com / Microsoft 365**: Outlook on the web > Settings > Internet Access > Calendar > **Shared calendars** > **Publish a calendar** > choose the calendar and "Can view all details" > **Publish** > copy the **ICS** link. (Work or school accounts often cannot publish; then use a file export instead.)
 - **Apple / iCloud**: in the Calendar app, right-click the calendar > **Share Calendar...** > turn on **Public Calendar** > **Copy Link** (it starts with webcal://). Anyone with the link can see it.
 
 **Add calendar file...** is the offline alternative: export your calendar as an `.ics` file and pick it. It is read again whenever the file changes, but it does not refresh by itself. You can add several calendars of either kind; JazAI merges them.

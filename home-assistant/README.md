@@ -8,10 +8,10 @@ JazAI itself needs no change.
 
 1. Copy the folder `custom_components/jazai` into your Home Assistant `config` folder, so that
    `config/custom_components/jazai/manifest.json` exists. Restart Home Assistant.
-2. In JazAI, **Settings > Companion**: turn on the companion link and tick **Allow devices on my network**.
+2. In JazAI, **Settings > Internet Access > Companion**: turn on the companion link and tick **Allow devices on my network**.
 3. In Home Assistant, **Settings > Devices & services > Add integration > JazAI**. Enter the PC's address and port 3920.
-4. Home Assistant shows a 6-digit code. Type it into JazAI, **Settings > Companion**, and press **Pair**.
-5. **Settings > Voice assistants**: choose **JazAI** as the conversation agent of an assistant. Turn on
+4. Home Assistant shows a 6-digit code. Type it into JazAI, **Settings > Internet Access > Companion**, and press **Pair**.
+5. **Settings > Voice / Persona > Voice assistants**: choose **JazAI** as the conversation agent of an assistant. Turn on
    **Prefer handling commands locally** so Home Assistant still handles its own device commands.
 
 ## Before you turn it on

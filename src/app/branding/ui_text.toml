@@ -342,7 +342,7 @@ file = "app-icon.png"
 ["Home control"]
 "What JazAI may control" = "What JazAI may control"
 "Only ticked devices can be changed. Locks, alarms, doors and gates, heating and cooling, scenes and scripts are asked about every time. Others are asked about the first time.\nA switch or fan can be anything: tick \"Ask every time\" if it powers something that matters." = "Only ticked devices can be changed. Locks, alarms, doors and gates, heating and cooling, scenes and scripts are asked about every time. Others are asked about the first time.\nA switch or fan can be anything: tick \"Ask every time\" if it powers something that matters."
-"First tick the devices under Settings > Home > Home Assistant." = "First tick the devices under Settings > Home > Home Assistant."
+"First tick the devices under Settings > Internet Access > Home > Home Assistant." = "First tick the devices under Settings > Internet Access > Home > Home Assistant."
 "Recent actions" = "Recent actions"
 
 # ======================================================================
@@ -438,7 +438,7 @@ file = "app-icon.png"
 "JazAI simulator" = "JazAI simulator"
 "JazAI companion simulator" = "JazAI companion simulator"
 "WebSocket address (default ws://127.0.0.1:3920/ws)" = "WebSocket address (default ws://127.0.0.1:3920/ws)"
-"Type this code into JazAI, Settings > Companion" = "Type this code into JazAI, Settings > Companion"
+"Type this code into JazAI, Settings > Internet Access > Companion" = "Type this code into JazAI, Settings > Internet Access > Companion"
 "No microphone found." = "No microphone found."
 "Windows did not let JazAI use the microphone." = "Windows did not let JazAI use the microphone."
 "No speaker found." = "No speaker found."

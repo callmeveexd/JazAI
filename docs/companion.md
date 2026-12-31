@@ -9,10 +9,10 @@ JazAI includes a **simulator** (a round animated face in a window) so you can tr
 
 ## Turn it on and pair
 
-1. **Settings > Companion**, tick **Turn on the companion link**. It is off by default and listens on this computer only.
+1. **Settings > Internet Access > Companion**, tick **Turn on the companion link**. It is off by default and listens on this computer only.
    For a real board, also tick **Allow devices on my network**.
 2. Start pairing on the device. **The device shows a 6-digit code on its own screen.**
-3. Type that code into **Settings > Companion** and press **Pair**. (You can type it first too; it is remembered for
+3. Type that code into **Settings > Internet Access > Companion** and press **Pair**. (You can type it first too; it is remembered for
    5 minutes.) JazAI tells you which device paired, and the device gets a secret token it keeps for next time.
 4. To try it without hardware, click **Open simulator**. It shows its code the same way a board does.
 
@@ -76,7 +76,7 @@ Touch the small gear at the bottom of the face (or hold BOOT for two seconds, or
 
 The PC recognises the spoken phrase itself with fixed rules (`src/app/core/companion_ui.py`); the AI model never sees it and the device only receives the words `settings` or `close`. The phrase needs the PC link; without it, use the gear or BOOT.
 
-The port can be changed in JazAI (Settings > Companion) and on the board (Settings page, or the setup page). Both must agree. More about networks, direct links and the phone path: [companion-phone.md](companion-phone.md).
+The port can be changed in JazAI (Settings > Internet Access > Companion) and on the board (Settings page, or the setup page). Both must agree. More about networks, direct links and the phone path: [companion-phone.md](companion-phone.md).
 
 ## Finding JazAI on the network, and the USB console
 

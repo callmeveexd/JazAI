@@ -140,14 +140,15 @@ class Action:
 
 _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
           "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
-          "forty five": 45, "fifty": 50, "sixty": 60, "a": 1, "an": 1}
+          "forty five": 45, "fifty": 50, "sixty": 60, "a": 1, "an": 1,
+          "seventy": 70, "eighty": 80, "ninety": 90}
 _UNITS = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600, "hr": 3600}
 
 
 def _spoken_amounts(text: str) -> str:
     """"twenty five minutes", "half an hour", "two and a half minutes" and "an hour and a half" as one number each."""
     units = list(_WORDS)[:9]                                        # one ... nine
-    text = re.sub(r"\b(twenty|thirty|forty|fifty) (%s)\b" % "|".join(units),
+    text = re.sub(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) (%s)\b" % "|".join(units),
                   lambda m: str(_WORDS[m.group(1)] + _WORDS[m.group(2)]), text)
     unit = r"(second|sec|minute|min|hour|hr)s?\b"
     text = re.sub(r"\bhalf (?:an |a )" + unit, r"0.5 \1", text)
@@ -193,12 +194,13 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
     t = re.sub(r"^(please|can you|could you|will you)\s+", "", t)
     t = re.sub(r"\s+please$", "", t)
 
-    if re.fullmatch(r"(what time is it|what is the time|what's the time|what time is it now|tell me the time|the time)( now| right now)?", t):
+    if re.fullmatch(r"(what time is it|what is the time|what's the time|what time is it now|tell me the time|the time|current time|do you have the time|do you know what time it is)( now| right now)?", t):
         return Action("time")
-    if re.fullmatch(r"(what is |what's |tell me )?(the )?(today's |todays )?(date|day)( today| is it)?( today)?", t) or t in ("what day is it", "what is today's date", "what's today's date"):
+    if re.fullmatch(r"(what is |what's |tell me )?(the )?(today's |todays )?(date|day)( today| is it)?( today)?", t) or t in ("what day is today", "what day is it", "what is today's date", "what's today's date"):
         return Action("date")
 
-    if re.search(r"\btimer\b", t):
+    alarm = re.match(r"(?:(?:set|start|create|make) (?:me )?(?:a |an )?)?(?:count ?down\b|(?:[\w.]+ ){0,3}alarm\b)", t)
+    if re.search(r"\btimer\b", t) or (alarm and _timer_seconds(t)):
         # "cancel the 5 minute timer" must not start another one
         if re.match(r"(cancel|stop|delete|remove|clear|end|turn off|don't|dont|do not)\b", t):
             return Action("unknown", message="I cannot cancel a timer yet. Closing JazAI stops its timers.")
@@ -207,11 +209,13 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
         seconds = _timer_seconds(t)
         if seconds and 0 < seconds <= MAX_TIMER_SECONDS:
             return Action("timer", seconds=seconds, description="Set a timer")
-        return Action("unknown", message="Tell me how long, for example: set a timer for 5 minutes (up to 24 hours).")
+        return Action("unknown", message="Tell me how long (up to 24 hours), like for example \"set a timer for 5 minutes\".")
 
     if re.fullmatch(r"(unmute|mute)( it| the sound| the volume| volume| sound)?", t) or t in ("toggle mute",):
         return Action("volume", key="volume", description="change the volume", needs_confirm=True,
                       value="volume_mute")
+    t = re.sub(r"^(?:raise|increase) (?:the )?(?:volume|sound)$|^make it louder$", "volume up", t)
+    t = re.sub(r"^(?:lower|decrease) (?:the )?(?:volume|sound)$|^make it quieter$", "volume down", t)
     m = re.fullmatch(r"(?:turn )?(?:the )?(?:volume |sound )?(up|down)(?: the)?(?: volume| sound)?(?: a (?:bit|little))?|volume (up|down)|turn (?:it|the volume|the sound) (up|down)|(louder|quieter)", t)
     if m:
         word = next(g for g in m.groups() if g)
@@ -224,11 +228,13 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
              "resume music": "play_pause", "stop the music": "play_pause", "stop music": "play_pause",
              "next": "next", "next song": "next", "next track": "next", "skip": "next", "skip song": "next",
              "skip this song": "next", "previous": "previous", "previous song": "previous",
-             "previous track": "previous", "last song": "previous", "go back a song": "previous"}
+             "previous track": "previous", "last song": "previous", "go back a song": "previous",
+             "go back a track": "previous", "skip this track": "next", "play next song": "next", "pause the song": "play_pause",
+             "stop the song": "play_pause", "play some music": "play_pause"}
     if t in media:
         return Action("media", key="media", description="control media playback", needs_confirm=True, value=media[t])
 
-    m = re.fullmatch(r"(open|launch|start|go to|take me to|show me)\s+(.+)", t)
+    m = re.fullmatch(r"(open up|open|launch|start|go to|take me to|show me)\s+(.+?)(?: for me| now)?", t)
     if m and len(m.group(2).split()) <= 4:
         name = _norm(m.group(2))
         for section, kind, label in (("apps", "app", "open the app"), ("folders", "folder", "open the folder"),
@@ -236,7 +242,7 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
             if name in targets.get(section, {}):
                 return Action(kind, key="%s:%s" % (kind, name), needs_confirm=True,
                               description="%s \"%s\"" % (label, name), value=targets[section][name])
-        return Action("unknown", message="\"%s\" is not on my list. Add it to your commands list in Settings > Commands." % name)
+        return Action("unknown", message="\"%s\" is not on my list. Add it to your commands list in Settings > Folder Access > Commands." % name)
     return None
 
 

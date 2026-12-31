@@ -35,7 +35,7 @@ Everything JazAI keeps is in `~/.local/share/JazAI` (or `$XDG_DATA_HOME/JazAI`):
 
 ## What works differently
 
-- **Updates:** the installed copy is built to update itself like the Windows one (**Settings > Updates**). The folder swap is covered by tests, but a full update has not been tried end to end yet.
+- **Updates:** the installed copy is built to update itself like the Windows one (**Settings > About > Updates**). The folder swap is covered by tests, but a full update has not been tried end to end yet.
 - **Voice commands** ("open the calculator", "volume up"): programs and folders open with your desktop's own tools (`xdg-open`). Volume uses `pactl` or `amixer`; play, pause and skip need `playerctl`. The first run picks a text editor, calculator, drawing program and file manager that are installed.
 - **Speech (voice)** is not set up by the installer script yet. It needs a second Python and a lot of downloads, so it is left for a later version. The companion board needs it to talk.
 - **Always-on-top sprite:** some Wayland desktops do not allow a window to stay on top. It then behaves like a normal window.

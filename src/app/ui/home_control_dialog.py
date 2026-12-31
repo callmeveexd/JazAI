@@ -1,4 +1,4 @@
-"""Settings > Home > What JazAI may control, and what it has done."""
+"""Settings > Internet Access > Home > What JazAI may control, and what it has done."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -42,7 +42,7 @@ class HomeControlDialog(QDialog):
             self.table.setItem(row, 2, _tick(forced or entity in control["ask"], not forced))
         layout.addWidget(self.table)
         if not self.rows:
-            layout.addWidget(QLabel("First tick the devices under Settings > Home > Home Assistant."))
+            layout.addWidget(QLabel("First tick the devices under Settings > Internet Access > Home > Home Assistant."))
         layout.addWidget(QLabel("Recent actions"))
         log = QListWidget()
         log.addItems(home_actions.recent() or ["None yet."])

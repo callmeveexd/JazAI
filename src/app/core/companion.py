@@ -585,7 +585,7 @@ class CompanionServer:
                 raise
 
         async def refuse():
-            await send("error", message="Not paired. Pair this device in JazAI Settings > Companion.")
+            await send("error", message="Not paired. Pair this device in JazAI Settings > Internet Access > Companion.")
             await ws.close(code=4003)
 
         if hello.get("token"):

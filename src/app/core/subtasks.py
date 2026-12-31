@@ -14,14 +14,15 @@ MAX_STEPS = 4
 MAX_TASK_CHARS = 2000
 KEPT_CHARS = 1800          # of each earlier result, so the small model's memory window is not overrun
 
-_WHO = r"(?:sub[ -]?agents?|sub[ -]?tasks?)"
+_WHO = r"(?:sub[ -]?agents?|sub[ -]?tasks?)\b"
 _START = re.compile(
     r"^\s*(?:(?:hey|ok|okay)[\s,]+)?(?:(?:jazai|{name})[\s,:]+)?(?:(?:please|can you|could you)\s+)?(?:"
-    r"(?:simulate|use|run|start|spawn|launch|create|make)\s+(?:a\s+|an\s+|some\s+|\d\s+)?" + _WHO + r"\s*[:,-]?\s*"
-    r"(?:(?:and\s+)?(?:task\s+(?:it|them)\s+with|to|for|that)\s+)?"
+    r"(?:simulate|use|run|start|spawn|launch|create|make)\s+(?:a\s+|an\s+|some\s+|\d\s+)?" + _WHO
+    # Something must lead into the job, so that "create a sub task list" stays ordinary chat.
+    + r"(?:(?:\s*[:,-])?\s*(?<![\w])(?:and\s+)?(?:task\s+(?:it|them)\s+with|to|for|that)\s+|\s*[:,-]\s*)"
     r"|" + _WHO + r"\s*:\s*"
     r"|break\s+(?:this|it)\s+down\s*[:,-]\s*"
-    r")(?P<task>.+?)\s*$")
+    r")(?!(?:me|us|to|for|that|it|them)\W*$)(?P<task>(?=.*\w).+?)\s*$")
 _STOP = re.compile(r"\s*(?:stop|cancel)\s+(?:the\s+)?(?:sub[ -]?)?(?:tasks?|agents?)\s*[.!]?\s*", re.I)
 
 
@@ -67,6 +68,9 @@ def run(task: str, ask, progress=lambda text: None, stopped=lambda: False):
         return steps, None
     if len(results) == 1:
         return steps, results[0]
+    if any(len(r) > KEPT_CHARS for r in results):
+        # Too long to hand back to the small model without cutting it: show every step's result whole instead.
+        return steps, "\n\n".join("Step %d (%s):\n%s" % (n, s, r) for n, (s, r) in enumerate(zip(steps, results), 1))
     progress("Putting the results together...")
     parts = "".join("\n\nStep %d (%s):\n%s" % (n, s, r[:KEPT_CHARS]) for n, (s, r) in enumerate(zip(steps, results), 1))
     return steps, ask("Combine the step results into one finished answer to the job. Keep code complete. "

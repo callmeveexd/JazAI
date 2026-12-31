@@ -5,7 +5,7 @@ The installed copy of JazAI can update itself from this project's GitHub release
 ## For you
 
 - On start (at most once a day) JazAI looks for a newer release. If there is one, a banner appears at the top of the Chat page with **Update now** and **What's new**.
-- **Settings > Updates** shows the version, has **Check for updates**, **Update now**, and **Go back to the previous version**.
+- **Settings > About > Updates** shows the version, has **Check for updates**, **Update now**, and **Go back to the previous version**.
 - Updating downloads the release, checks it against the SHA-256 checksum published with it, closes JazAI, swaps the program folder and reopens JazAI. This takes from a few seconds to a few minutes, and no window is open meanwhile. Your memory, settings, models and voice are not touched. If installing the new packages fails, the old version comes back automatically.
 - The previous version is kept as `app.previous`, so you can roll back.
 - If an update or going back does not work, the reopened JazAI says so in the chat.

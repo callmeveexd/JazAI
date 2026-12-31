@@ -24,6 +24,12 @@ def clean(text):
     text = re.sub(r"<(?:/?[A-Za-z]|[!?])[^<>]*>", " ", text)     # tags only: "x < 5 and y > 2" is text
     return re.sub(r"\s+", " ", text).strip()
 
+COMMON_WORDS = frozenset("""about again also an and any are as at be but by can could did do does for from get give go had has
+have he her him his how if in into is it its just like make me more my no not now of off on one or our out please she so some
+tell than thank thanks that the their them then there these they this to too up us use want was we were what when where which
+who why will with would yes you your""".split())
+
+
 class KnowledgeLibrary:
     def __init__(self, db_path=DB):
         self.db_path = Path(db_path)
@@ -113,11 +119,22 @@ class KnowledgeLibrary:
               (expr,max(1,min(int(limit),50)))).fetchall()
         return [dict(x) for x in rows]
     def context_for(self, query, limit=4):
-        rows = self.search(query,limit)
+        # Everyday words would match almost any saved article and drag it into an unrelated answer.
+        words = [w for w in re.findall(r"\w{2,}", query or "") if w.lower() not in COMMON_WORDS]
+        rows = self.search(" ".join(words),limit)
         return "\n\n".join(
           f"Title: {x['title']}\nSource: {x['source_title']}\nURL: {x['uri'] or 'Not supplied'}\n"
           f"License: {x['license'] or 'Not recorded'}\nVerification: {x['verification_status']}\n"
           f"Passage: {x['content'][:1600]}" for x in rows)
+    def sources(self):
+        """What has been put into the library: (kind, title, how many documents)."""
+        try:
+            with self._session() as db:
+                rows = db.execute("SELECT s.kind,s.title,count(d.id) FROM sources s JOIN documents d ON d.source_id=s.id "
+                                  "GROUP BY s.id ORDER BY s.id DESC").fetchall()
+        except sqlite3.Error:
+            return []
+        return [tuple(r) for r in rows]
     def search_kiwix_catalog(self, query, limit=15):
         words,language=zim_library.split_language(query)
         params={"q":words,"start":0,"count":max(1,min(limit,50))}

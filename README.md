@@ -53,6 +53,8 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 - **Brain map**: a 3D map of what JazAI remembers. Drag to rotate, search, filter, read a memory in full, and shift-click two memories to trace the path between them. Tick other brains to view them together, and copy chosen memories into this brain with a button that asks first ([docs/brain.md](docs/brain.md), [docs/brain-explore.md](docs/brain-explore.md)).
 
 **Get things done**
+- **Instant answers** without the AI model: sums, percentages, tips, unit conversions, shopping and to-do lists, date questions, coins and dice, and common questions about JazAI. Type `.help tools` for examples.
+- **Sub tasks**: "sub agent: ..." splits a job into a few steps and works through them; it only produces text.
 - **Safe commands** (typed or spoken): open apps, folders and websites from a list you control, time and date, timers, volume and media keys. Each new action asks first and everything is logged ([docs/commands.md](docs/commands.md)).
 - **Reminders**: "remind me to call Sam tomorrow at 3". Alerts are shown and spoken; ask for your list or cancel one by voice or text ([docs/reminders.md](docs/reminders.md)).
 - **Calendar**: add your Google, Outlook or Apple calendar with its private calendar link (or an exported `.ics` file), then ask "what's on my calendar today?" or "what's my next meeting?". Online calendars refresh every 30 minutes; it is read-only and needs no sign-in ([docs/calendar.md](docs/calendar.md)).
@@ -71,8 +73,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 | --- | --- |
 | Chat | Talk to JazAI. The lock button turns conversation saving on or off. |
 | Brain | The 3D memory map with the chat laid over it. |
-| System Monitor | Shows whether Ollama and Hindsight are running. |
-| Settings | Model, voice, commands, personality, companion and updates. |
+| Settings | Five tabs: Voice / Persona, Internet Access, Wiki, Folder Access, and About (updates, model, whether Ollama and Hindsight are running). |
 | Knowledge Library | Search offline knowledge, search the Kiwix catalog, download or import a `.zim` file. |
 | Browser | Read a web page or a `.zim` article as plain text. |
 

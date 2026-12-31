@@ -19,6 +19,7 @@ from pathlib import Path
 import requests
 
 from app.core import platform_support as plat
+from app.core import safe_files
 
 FOLDER = plat.local_dir() / "data" / "knowledge" / "zim"
 # An archive's address and checksum must come from Kiwix itself (mirrors may serve the file).
@@ -47,6 +48,26 @@ def archives(library=None) -> list:
         if path.is_file():
             unique.setdefault(path.resolve(), path.resolve())
     return list(unique.values())
+
+
+def permissions_file() -> Path:
+    return plat.local_dir() / "config" / "wiki.json"
+
+
+def load_permissions() -> dict:
+    """What you allow in Settings > Wiki. All allowed until you change it; a damaged file allows nothing."""
+    keys = ("search", "download", "save")
+    try:
+        saved = json.loads(permissions_file().read_text(encoding="utf-8"))
+        return {key: saved.get(key, True) is True for key in keys}
+    except FileNotFoundError:
+        return dict.fromkeys(keys, True)
+    except (OSError, ValueError, AttributeError):
+        return dict.fromkeys(keys, False)
+
+
+def save_permission(key: str, on: bool) -> None:
+    safe_files.save_text(permissions_file(), json.dumps(dict(load_permissions(), **{key: bool(on)}), indent=2))
 
 
 def clean_partial(folder=None):

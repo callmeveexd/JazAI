@@ -212,6 +212,15 @@ def open_in_editor(path):
     raise OSError("No text editor was found. Open %s yourself." % path)
 
 
+def open_folder(path):
+    """Show a folder in the file manager. Raises OSError when it cannot."""
+    which = system()
+    if which == "windows":
+        os.startfile(str(path))
+    else:
+        subprocess.Popen(["open" if which == "macos" else "xdg-open", str(path)])
+
+
 def start_app_command(target: str):
     """The command that starts a program named in the 'open ...' list, or None when it is not there."""
     which = system()

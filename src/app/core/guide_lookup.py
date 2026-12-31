@@ -12,8 +12,8 @@ from dataclasses import dataclass
 
 from app.core import web_lookup, zim_library
 
+_IMPORTER = r".*\b(?:get|install|add|set ?up|command for|command to get)\b.*\bzim (?:import(?:er)?|reader|support)\b.*"
 _PATTERNS = [
-    ("importer", r".*\b(?:get|install|add|set ?up|command for|command to get)\b.*\bzim (?:import(?:er)?|reader|support)\b.*"),
     ("guide", r"(?:pull up|find|get|show|give|open|bring up)(?: me)? (?:a |the |some )?guide (?:on how to |how to |on |to |for |about )(?P<q>.+)"),
     ("guide", r"(?:put together|make|write|create|give me)(?: me)? (?:a |an )?(?P<q>(?:[\w'-]+ ){1,4}guide(?: (?:on|to|for|about) .+)?)"),
     ("howto", r"how (?:do (?:i|you|we) |to |can i )(?P<q>(?:start|light|build|make|put together|treat|purify|filter|tie|cook|fix|repair|disassemble|solder|unclog|survive|find|splint|grow|preserve) (?!.*\b(?:you|your|jazai)\b).+)"),
@@ -21,15 +21,41 @@ _PATTERNS = [
 ]
 
 
-_VERB = r"(?:find|get|grab|fetch|download|pull|search for|i want|i need)(?: me)?(?: a| an| the| that| my)?(?: latest)?"
+_VERB = r"(?:find|get|grab|fetch|download|pull|search for|look ?up|look for|i want|i need)(?: me)?(?: a| an| the| that| my)?(?: latest)?"
 _WORDS = r"(?:[\w'-]+ ?)"
 _LANG = "|".join(zim_library.LANGUAGES)
 _ZIM = (r"%s(?: (?P<pre>%s{0,4}?))??(?: ?kiwix)? ?\.?zim(?: file| archive)?(?: (?:for|about|on|of) (?P<post>%s{1,5}?))?"
         r"(?: (?:in )?(?P<lang>%s))?(?: from kiwix)?" % (_VERB, _WORDS, _WORDS, _LANG))
 _FROM = r"%s (?P<pre>%s{1,4}?) from kiwix" % (_VERB, _WORDS)
+_WIKIS = (r"%s(?: (?P<pre>%s{1,4}?))?(?: kiwix)? (?:wikis?|zims|zim (?:files|archives))"
+          r"(?: (?:for|about|on|of) (?P<post>%s{1,5}?))?(?: (?:in )?(?P<lang>%s))?(?: (?:from|on) kiwix)?"
+          % (_VERB, _WORDS, _WORDS, _LANG))
+_ANY = r"%s (?P<pre>%s{1,5}?)" % (_VERB, _WORDS)        # only after "use kiwix to"
+_USE_KIWIX = r"(?:i (?:want|need) (?:you )?to )?(?:use|using|open)(?: the)? kiwix(?: catalog)?(?: (?:to|and))+ "
+_LEARNED = re.compile(
+    r"what (?:wikis?|zims?|zim files|archives) (?:do (?:i|you) have|have (?:i|you) (?:got|downloaded|saved))"
+    r"|(?:list|show)(?: me)? (?:my |the )?(?:wikis|zims|zim files|knowledge library|library)"
+    r"|what (?:have you|did you) (?:learn(?:ed|t)?|saved?)(?: so far| today)?"
+    r"|what(?:'s| is| do (?:i|you) have) in (?:my |the |your )?(?:knowledge )?library")
+_PICK = re.compile(r"(?:download|grab|get) (?:(?:numbers?|#) ?)?"
+                   r"(?P<n>all(?: of (?:them|those))?|\d{1,2}(?: ?(?:-|to|through|and|&)? ?\d{1,2})*)")
 _EMPTY = {"a", "an", "the", "my", "that", "it", "this", "latest", "another", "new", "kiwix", "zim", "some", "one"}
 _NOT_A_TOPIC = {"make", "making", "build", "rid", "of", "script", "folder", "guide", "how", "open", "ending", "and", "all",
                 "files", "extracts", "delete", "remove"}
+
+
+# Words that show a sentence about somebody's wikis, not a topic to look up ("i need help with my wikis").
+_NOT_BEFORE = {"to", "with", "our", "your", "their", "his", "her", "who", "out", "about", "on", "off", "from", "for",
+               "help", "advice", "information"}
+_CARDINALS = "one two three four five six seven eight nine ten".split()
+_ORDINALS = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+
+
+def _pick_words(t: str) -> str:
+    """"yes download the first one" -> "download 1", "download them all" -> "download all"."""
+    t = re.sub(r"^(?:yes|yeah|yep|sure) ", "", t).replace(" them all", " all")
+    t = re.sub(r" (?:the )?(%s)(?: one)?$" % "|".join(_ORDINALS), lambda m: " %d" % (_ORDINALS.index(m[1]) + 1), t)
+    return re.sub(r" number (%s)\b" % "|".join(_CARDINALS), lambda m: " number %d" % (_CARDINALS.index(m[1]) + 1), t)
 
 
 def normalise(text: str, name: str = "JazAI") -> str:
@@ -44,12 +70,23 @@ def normalise(text: str, name: str = "JazAI") -> str:
 
 def catalog_request(t: str):
     """"grab ifixit english zim" -> the words to search the catalog for, "" if none were given, None if it is not one."""
-    match = re.fullmatch(_ZIM, t) or re.fullmatch(_FROM, t)
+    t = re.sub(r" and (?:then )?download (?:them|it|those)$", "", t)
+    t = re.sub(r"^search (?:the )?kiwix(?: catalog| library)? for ", "use kiwix to find ", t)
+    suffix = re.search(r" (?:using|with|through|via) (?:the )?kiwix$", t)
+    if suffix:
+        t = "use kiwix to " + re.sub("^" + _USE_KIWIX, "", t[:suffix.start()])
+    if re.search(r" wikis? (?:on|in|from) wikipedia$", t):
+        return None                                     # "look up x wikis on wikipedia" is a Wikipedia lookup
+    prefix = re.match(_USE_KIWIX, t)
+    if prefix:
+        t = t[prefix.end():]
+    match = re.fullmatch(_ZIM, t) or re.fullmatch(_WIKIS, t) or re.fullmatch(_FROM, t) \
+        or (prefix and re.fullmatch(_ANY, t))
     if not match:
         return None
     found = match.groupdict()
     words = ((found.get("pre") or "") + " " + (found.get("post") or "")).split()
-    if _NOT_A_TOPIC & set(words):
+    if _NOT_A_TOPIC & set(words) or _NOT_BEFORE & set((found.get("pre") or "").split()):
         return None
     words = [w for w in words if w not in _EMPTY]
     if words and words[-1] == "in":
@@ -57,9 +94,42 @@ def catalog_request(t: str):
     return " ".join(words + ([found["lang"]] if words and found.get("lang") else []))
 
 
+def picked_numbers(text: str, count: int) -> list:
+    """"1-3 and 5" -> [1, 2, 3, 5]; "all" -> every number up to count. Numbers not on the list are kept, to say so."""
+    if text.startswith("all"):
+        return list(range(1, count + 1))
+    found = []
+    for low, high in re.findall(r"(\d{1,2})(?: ?(?:-|to|through) ?(\d{1,2}))?", text):
+        first, last = int(low), int(high or low)
+        found += range(min(first, last), max(first, last) + 1)
+    return list(dict.fromkeys(found))
+
+
+def learned(sources: list, files: list) -> str:
+    """The answer to "what have you learned": read from your library and .zim folder, never from the AI model."""
+    lines = []
+    if files:
+        names = [str(getattr(f, "name", f)) for f in files]
+        lines.append(".zim archives (%d): %s" % (len(names), ", ".join(names[:12])))
+    notes = sum(1 for kind, _title, _n in sources if "obsidian" in kind)
+    shown = {str(getattr(f, "name", f))[:-len(".zim")] for f in files[:12]}      # an imported archive is listed once
+    others = [(title, count) for kind, title, count in sources
+              if "obsidian" not in kind and not (kind == "kiwix-zim" and title in shown)]
+    if others:
+        lines.append("In the Knowledge Library:\n" + "\n".join(
+            "- %s (%d %s)" % (title, count, "article" if count == 1 else "articles") for title, count in others[:15]))
+        if len(others) > 15:
+            lines.append("...and %d more." % (len(others) - 15))
+    if notes:
+        lines.append("Plus notes read from your Obsidian vault.")
+    if not lines:
+        return "Nothing has been added yet. Type it like for example \"find zim for first aid\" or \"save wiki first aid\"."
+    return "\n".join(lines) + "\nAll of it is marked unverified."
+
+
 @dataclass
 class Request:
-    kind: str           # guide | catalog | importer
+    kind: str           # guide | catalog | which | pick | learned | importer
     query: str = ""
 
 
@@ -76,13 +146,17 @@ def parse(text: str, name: str = "JazAI"):
     if not raw or len(raw.split()) > web_lookup.MAX_WORDS:
         return None
     t = normalise(raw, name)
-    importer = _PATTERNS[0]
-    if re.fullmatch(importer[1], t):
+    if re.fullmatch(_IMPORTER, t):
         return Request("importer")
+    if _LEARNED.fullmatch(t):
+        return Request("learned")
+    picked = _PICK.fullmatch(_pick_words(t))
+    if picked:
+        return Request("pick", picked.group("n"))
     topic = catalog_request(t)
     if topic is not None:
         return Request("catalog", topic[:200]) if topic else Request("which")
-    for kind, pattern in _PATTERNS[1:]:
+    for kind, pattern in _PATTERNS:
         match = re.fullmatch(pattern, t)
         if match:
             query = match.group("q").strip(" ?!.,;:\"'")
@@ -117,7 +191,7 @@ def answer(query: str, library=None) -> Found:
     if rows:
         return _found(rows[0]["title"], rows[0]["content"], rows[0]["source_title"], [r["title"] for r in rows[1:]])
     where = "your .zim files or Knowledge Library" if files else "your Knowledge Library, and you have no .zim files yet"
-    return Found("I found nothing about \"%s\" in %s. %sSay \"find a zim for %s\" to search the Kiwix catalog. "
+    return Found("I found nothing about \"%s\" in %s. %sTo search the Kiwix catalog, type it like for example \"find a zim for %s\". "
                  "Those words are sent to Kiwix, and nothing is downloaded until you choose it."
                  % (words, where, problem + " " if problem else "", words))
 

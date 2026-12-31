@@ -1,11 +1,11 @@
 """JazAI companion simulator: a round animated face that behaves like the ESP32 board.
 
-Run it with JazAI open and the companion link switched on (Settings > Companion):
+Run it with JazAI open and the companion link switched on (Settings > Internet Access > Companion):
 
     py -m app.ui.companion_sim        (uses the saved pairing)
 
 The first time it shows a 6-digit code on its face, like the real board does. Type that code
-into JazAI, Settings > Companion > Pair. It talks to JazAI exactly as a real board would
+into JazAI, Settings > Internet Access > Companion > Pair. It talks to JazAI exactly as a real board would
 (see docs/companion.md), using this computer's microphone and speakers through Qt.
 """
 from __future__ import annotations
@@ -221,7 +221,7 @@ class FaceWidget(QWidget):
             p.setFont(f2)
             p.setPen(QColor("#9aa4b8"))
             p.drawText(QRectF(face.left() + r * 0.25, c.y() + r * 0.25, face.width() - r * 0.5, r * 0.5), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
-                       "Type this code into JazAI, Settings > Companion")
+                       "Type this code into JazAI, Settings > Internet Access > Companion")
             return
         closed = self.state == "offline" or self.blinking(now)
         p.setPen(Qt.NoPen)

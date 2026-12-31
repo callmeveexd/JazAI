@@ -7,6 +7,7 @@ from aiohttp import ClientResponseError
 from hindsight_client import Hindsight
 from app.core.knowledge_library import KnowledgeLibrary
 from app.core import persona
+from app.core import skill_app
 from app.core import memory_profile
 
 
@@ -15,6 +16,11 @@ REPLY_TIMEOUT_SECONDS = 300
 # Looking something up needs no language model, so a reply never waits longer than this for it.
 MEMORY_LOOKUP_TIMEOUT_SECONDS = 45
 MEMORY_CLOSE_SECONDS = 5
+
+# Whole messages of greetings and thanks: nothing to look up, and saved ones crowd out real memories.
+_SMALL_TALK = re.compile(
+    r"(?:(?:hi|hello|hey|yo|ok|okay|thanks|thank you|thx|bye|goodbye|cool|great|nice|good (?:morning|afternoon|evening|night))"
+    r"(?: (?:there|jazai|so much|very much|a lot))?\b[\s,.!]*)+", re.I)
 
 
 class _ThreadBoundMemory:
@@ -156,10 +162,11 @@ class JazAIEngine:
         self.system_prompt = """
 You are JazAI, a helpful personal AI assistant.
 
-You operate locally using Ollama and Qwen.
+You operate locally, using an AI model that runs in Ollama.
 
 MEMORY RULES:
-- Use supplied memories when relevant.
+- Use supplied memories only when they help with the current message.
+- Never bring up earlier requests or remembered preferences that the current message does not ask about.
 - Never invent personal facts.
 - Never assume how long a preference has existed.
 - Distinguish remembered facts from assumptions.
@@ -255,7 +262,8 @@ You are JazAI, a personal AI assistant.
             for item in response.json().get("models", [])
         ]
 
-        return self.model in models
+        # Ollama lists a model named without a tag as "<name>:latest".
+        return self.model in models or self.model + ":latest" in models
 
     def check_memory(self):
 
@@ -335,6 +343,27 @@ You are JazAI, a personal AI assistant.
 
             return False
 
+    def note_learned(self, what):
+        """Remembers that something was added to the Knowledge Library. Nothing is stored under Observation Lock."""
+        if not self.observation_enabled:
+            return False
+        try:
+            self.initialize_memory_bank()
+            scope = getattr(self, "memory_scope", None) or memory_profile.default_scope()
+            when = memory_profile.now()
+            self.memory.retain(
+                bank_id=self.bank_id,
+                content="On %s, this was added to JazAI's Knowledge Library: %s" % (when.strftime("%Y-%m-%d"), what),
+                context="Knowledge Library addition made at the user's request",
+                timestamp=when,
+                tags=memory_profile.scope_tags(scope),
+                retain_async=True
+            )
+            return True
+        except Exception as error:
+            print("Memory storage warning:", error)
+            return False
+
     def respond(self, user_message, on_answer=None):
         """Returns the answer. on_answer gets it earlier, before the message is saved: a memory service
         that hangs can hold the saving up for minutes."""
@@ -346,9 +375,10 @@ You are JazAI, a personal AI assistant.
         # A message sent while Observation Lock was on stays unsaved, also when it is unlocked before the answer.
         sent_unlocked = self.observation_enabled
 
-        memory_context = self.recall(user_message)
+        small_talk = _SMALL_TALK.fullmatch(user_message) is not None
+        memory_context = "" if small_talk else self.recall(user_message)
 
-        system_message = self.system_prompt + persona.prompt_block(
+        system_message = self.system_prompt + "\n" + skill_app.FACTS + "\n" + persona.prompt_block(
             self.persona_settings, self.reply_will_be_spoken
         )
         try:
@@ -365,7 +395,7 @@ You are JazAI, a personal AI assistant.
         if memory_context:
 
             system_message += (
-                "\n\nRelevant memory context:\n"
+                "\n\nBackground from earlier chats. Those requests are finished; ignore anything the current message does not ask about:\n"
                 + memory_context
             )
 
@@ -398,7 +428,7 @@ You are JazAI, a personal AI assistant.
         except requests.exceptions.ReadTimeout as error:
             raise RuntimeError(
                 "The AI model (%s) did not answer within %d minutes. It may be too large for "
-                "this computer. Pick a smaller one in Settings > Model, then restart JazAI."
+                "this computer. Pick a smaller one in Settings > About > Model, then restart JazAI."
                 % (self.model, REPLY_TIMEOUT_SECONDS // 60)
             ) from error
         except (requests.exceptions.ConnectionError,
@@ -447,7 +477,7 @@ You are JazAI, a personal AI assistant.
             on_answer(answer)
 
         # Explicit storage is allowed only when unlocked.
-        if sent_unlocked and self.observation_enabled and not self.remember(user_message):
+        if sent_unlocked and self.observation_enabled and not small_talk and not self.remember(user_message):
             # Saving is on, so say that this one is not in memory (nobody sees the printed warning).
             not_saved = getattr(self, "not_saved", None)
             if not_saved is not None and self.observation_enabled:

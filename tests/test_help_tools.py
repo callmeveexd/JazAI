@@ -1,10 +1,12 @@
 """Every wording that .help tools shows must really be understood."""
+import os
+import tempfile
 import unittest
 from datetime import datetime
 from unittest import mock
 
 from app.core import (agenda, commands, guide_lookup, help_tools, home, home_actions, obsidian_write, reminders,
-                      subtasks, teardown, web_lookup, zim_library)
+                      skills, subtasks, teardown, web_lookup, zim_library)
 
 ENTITIES = {"light.kitchen": "Kitchen light", "lock.front_door": "Front door"}
 
@@ -22,7 +24,11 @@ class HelpTests(unittest.TestCase):
                    lambda s: home_actions.parse(s, ENTITIES, set(ENTITIES)), lambda s: home.parse(s, ENTITIES),
                    teardown.parse, guide_lookup.parse, web_lookup.parse,
                    lambda s: commands.parse(s, {"apps": {"notepad": "notepad.exe"}}))
-        with mock.patch.object(zim_library, "archives", return_value=["a.zim"]):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        parsers += (skills.answer,)
+        with mock.patch.object(zim_library, "archives", return_value=["a.zim"]), \
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": folder.name}):
             for heading, _note, examples in help_tools.EXAMPLES:
                 for example in examples:
                     with self.subTest(example=example):

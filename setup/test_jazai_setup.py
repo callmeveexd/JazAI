@@ -710,6 +710,23 @@ class FailedStepTests(Base):
             js.build_venv(ctx)
         self.assertEqual(run.call_args_list[0].args[1][1:3], ["-m", "venv"])
 
+    def test_shortcut_uses_the_app_icon(self):
+        ctx = make_ctx(self.tmp)
+        branding = ctx.paths.app / "src" / "app" / "branding"
+        branding.mkdir(parents=True)
+        picture = (Path(__file__).resolve().parents[1] / "src" / "app" / "branding" / "app-icon.png").read_bytes()
+        (branding / "app-icon.png").write_bytes(picture)
+        scripts = []
+        with mock.patch.object(js, "os") as fake, mock.patch.object(js, "run", lambda c, cmd, **kw: scripts.append(cmd[-1]) or 0), \
+                mock.patch.object(js, "desktop_folder", return_value=self.tmp), mock.patch.object(js, "install_setup_tools"):
+            fake.name = "nt"
+            js.step_shortcut(ctx)
+        icon = ctx.paths.root / "JazAI.ico"
+        self.assertEqual(icon.read_bytes()[22:], picture)
+        self.assertIn("$s.IconLocation='%s,0';$s.Save()" % js.ps_quote(icon), scripts[0])
+        (branding / "app-icon.png").write_bytes(b"not a picture")
+        self.assertIsNone(js.make_shortcut_icon(ctx))
+
     def test_shortcut_that_windows_refuses_does_not_fail_the_install(self):
         ctx = make_ctx(self.tmp)
 

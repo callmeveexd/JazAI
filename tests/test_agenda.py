@@ -137,7 +137,7 @@ class QuestionTests(Base):
 
     def test_no_calendar_chosen_or_missing_file(self):
         query = agenda.parse("what's on my calendar today", NOW)
-        self.assertIn("Settings > Calendar", agenda.respond(query, NOW, ""))
+        self.assertIn("Settings > Internet Access > Calendar", agenda.respond(query, NOW, ""))
         self.assertIn("cannot find", agenda.respond(query, NOW, str(self.tmp / "gone.ics")))
 
     def test_event_text_is_shortened_and_cleaned(self):

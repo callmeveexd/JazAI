@@ -21,7 +21,7 @@ web page on your PC or phone, or with a companion board.
 
 ## Connect your PC
 
-In JazAI on the PC: **Settings > Companion**, turn the link on and tick **Allow devices on my network**. On the Pi:
+In JazAI on the PC: **Settings > Internet Access > Companion**, turn the link on and tick **Allow devices on my network**. On the Pi:
 `jazai-raz pair-pc 192.168.1.20` (your PC's address), then type the code it shows into JazAI.
 
 ## Companion boards

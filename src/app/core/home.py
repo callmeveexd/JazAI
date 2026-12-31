@@ -257,5 +257,5 @@ def respond(request) -> str:
     settings = load()
     token = load_token(settings["url"])
     if not settings["url"] or not token:
-        raise HomeError("Set up Home Assistant in Settings > Home first.")
+        raise HomeError("Set up Home Assistant in Settings > Internet Access > Home first.")
     return answer(request, settings["entities"], fetch_states(settings["url"], token))

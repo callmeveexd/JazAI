@@ -43,7 +43,7 @@ class ReplyTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 engine.respond("Hello")
         self.assertIn("qwen3.5:4b", str(caught.exception))
-        self.assertIn("Settings > Model", str(caught.exception))
+        self.assertIn("Settings > About > Model", str(caught.exception))
         self.assertEqual(engine.conversation, [])
 
 

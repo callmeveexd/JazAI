@@ -13,15 +13,15 @@ try:
     from app.ui import chat_app
 except Exception:
     chat_app = None
-from app.core import guide_lookup, help_tools, subtasks, web_lookup, web_research, zim_library  # noqa: E402
+from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library  # noqa: E402
 
 SOURCE = (ROOT / "src" / "app" / "ui" / "chat_app.py").read_text(encoding="utf-8-sig")
 
 
 class Source(unittest.TestCase):
     def test_hooks_are_in_place_in_the_right_order(self):
-        self.assertIn("from app.core import guide_lookup, help_tools, subtasks, web_lookup, web_research, zim_library", SOURCE)
-        self.assertIn("self.add_web_controls(layout)", SOURCE)
+        self.assertIn("from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library", SOURCE)
+        self.assertIn("window.add_web_controls", (ROOT / "src/app/ui/settings_page.py").read_text(encoding="utf-8"))
         order = [SOURCE.index(text) for text in ("reminders.parse(message", "agenda.parse(message", "teardown.parse(message",
                                                   "web_lookup.parse(message", "commands.parse(message")]
         self.assertEqual(order, sorted(order))      # reminders, calendar and teardown win over lookups; lookups win over commands

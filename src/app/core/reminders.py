@@ -29,7 +29,8 @@ MONTH_ABBR = {m[:3]: i + 1 for i, m in enumerate(MONTHS)}
 MONTH_ABBR["sept"] = 9
 NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
                 "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
-                "thirty": 30, "forty": 40, "forty five": 45, "forty-five": 45, "fifty": 50, "sixty": 60}
+                "thirty": 30, "forty": 40, "forty five": 45, "forty-five": 45, "fifty": 50, "sixty": 60,
+                "seventy": 70, "eighty": 80, "ninety": 90}
 UNIT_SECONDS = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600, "hr": 3600, "day": 86400, "week": 604800}
 LIST_WORDS = set("what whats what's are is show list read check tell me all of my the any upcoming pending current do i have got how many "
                  "there reminder reminders waiting left set today please out loud".split())
@@ -38,9 +39,12 @@ PART_HOURS = {"morning": 9, "afternoon": 15, "evening": 18}
 _NUM = r"(?:\d+(?:\.\d+)?|" + "|".join(sorted((re.escape(w) for w in NUMBER_WORDS), key=len, reverse=True)) + r")"
 _UNIT = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)"
 _MONTH = r"(?:" + "|".join(MONTHS + sorted(MONTH_ABBR, key=len, reverse=True)) + r")"
-_DAYWORD = r"(?:today|tonight|tomorrow|" + "|".join(WEEKDAYS) + r")"
+_DAYWORD = r"(?:(?:the )?day after tomorrow|today|tonight|tomorrow|" + "|".join(WEEKDAYS) + r")"
 RE_REL = re.compile(r"\bin\s+(?:about\s+|around\s+)?((?:(?:half an? hour|an hour and a half|" + _NUM + r"\s*(?:and a half\s*)?" + _UNIT
                     + r")(?:\s*(?:,|and)?\s*)?)+)", re.I)
+# "twenty five minutes" as one number
+RE_COMPOUND = re.compile(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[ -](one|two|three|four|five|six|seven|eight|nine)"
+                         r"(?=\s+" + _UNIT + r"\b)", re.I)
 RE_REL_PART = re.compile(r"(" + _NUM + r")\s*(and a half\s*)?(" + _UNIT + r")", re.I)
 RE_CLOCK_AMPM = re.compile(r"\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", re.I)
 RE_CLOCK_AT = re.compile(r"\bat\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?::(\d{2}))?\b(?!\s*(?:am|pm))", re.I)
@@ -182,6 +186,7 @@ def extract_when(text: str, now: datetime):
     """Find the time in `text`. Returns (due, remaining_text) / (None, text) when there is no time /
     (error_message, None) when there is one that cannot be used."""
     spans, rel_seconds = [], None
+    text = RE_COMPOUND.sub(lambda m: str(NUMBER_WORDS[m.group(1).lower()] + NUMBER_WORDS[m.group(2).lower()]), text)
     m = RE_REL.search(text)
     if m:
         rel_seconds = _relative_seconds(m.group(1))
@@ -268,6 +273,8 @@ def extract_when(text: str, now: datetime):
         base, today_named = now.date(), True
     elif day_word == "tomorrow":
         base = (now + timedelta(days=1)).date()
+    elif day_word and day_word.endswith("day after tomorrow"):
+        base = (now + timedelta(days=2)).date()
     elif day_word in WEEKDAYS:
         base, today_named = _weekday_date(now, day_word, day_qualifier)
 
@@ -285,7 +292,7 @@ def extract_when(text: str, now: datetime):
     elif base is not None and day_word in WEEKDAYS:
         base, h, mi, guessed = base + timedelta(days=7), 9, 0, False     # "on monday", said on a Monday
     else:
-        return "What time today? For example: remind me to %s at 5 pm." % (remaining.strip() or "call mom"), None
+        return "What time today? Say it like for example \"remind me to %s at 5 pm\"." % (remaining.strip() or "call mom"), None
     if not 0 <= h <= 23:
         return bad_time, None
 
@@ -333,6 +340,26 @@ def _check(due, now, remaining):
     return due, remaining
 
 
+def _reword(body: str, now: datetime) -> str:
+    """Other ways of asking for a reminder ("wake me at 7", "in 5 minutes remind me to stretch") as "remind me ..."."""
+    body = re.sub(r"^(?:don'?t forget to remind me|don'?t let me forget|ping me|alert me)\b", "remind me", body, flags=re.I)
+    body = re.sub(r"^i need a reminder\b", "set a reminder", body, flags=re.I)
+    later = re.match(r"^((?:in|at|on|today|tonight|tomorrow)\b.*?)[,\s]+remind me (to|that|about) (.+)$", body, flags=re.I)
+    if later:
+        due, remaining = extract_when(later.group(1), now)
+        if due is not None and not remaining:           # everything before "remind me" is the time
+            return "remind me %s %s %s" % (later.group(2), later.group(3), later.group(1))
+    wake = (re.match(r"^wake me(?: up)?\s+((?:at|in|tomorrow)\b.*)$", body, flags=re.I)
+            or re.match(r"^(?:set|create|make)(?: me)?(?: an| the| my)? alarm (?:for|at) ((?:\d|noon|midnight).*)$", body, flags=re.I))
+    if not wake or (body.lower().startswith("set") and re.search(r"\d\s*" + _UNIT + r"\b", wake.group(1), re.I)):
+        return body                                     # "an alarm for 10 minutes" is a timer
+    when = wake.group(1)
+    if not re.match(r"in\b", when, re.I):               # getting up: "at 7" means in the morning
+        when = re.sub(r"^(?:at )?", "at ", when, flags=re.I)
+        when = re.sub(r"^at (1[01]|[1-9])(:\d\d)?(?!\d|:|\s*[ap]\.?m)", r"at \1\2 am", when, flags=re.I)
+    return "remind me to wake up " + when
+
+
 def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
     """Return a Request if the text is about reminders, otherwise None (ordinary chat)."""
     now = now or datetime.now()
@@ -342,21 +369,28 @@ def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
     names = "|".join(sorted({re.escape("jazai"), re.escape(name.lower())}, key=len, reverse=True))
     body = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:(?:%s)[,\s]+)?" % names, "", raw, flags=re.I)
     body = re.sub(r"^(?:please\s+|can you\s+|could you\s+|will you\s+)+", "", body, flags=re.I)
+    body = _reword(body, now)
+    if re.fullmatch(r"(?:cancel|delete) (?:my |the )?(?:wake[ -]?up )?alarm[.!]?", body, flags=re.I):
+        return Request("cancel", match="wake up")
     lowered = re.sub(r"[^\w\s']+", " ", body.lower())
     lowered = re.sub(r"\s+", " ", lowered).strip()
 
     add = re.match(r"^(?:remind me\b[,:]?\s*(?:to |that |about |of )?|(?:set|add|make|create)(?: me)?(?: a| another)? reminder\b[,:]?\s*(?:to |for |that |about |of )?)(.*)$", body, flags=re.I)
     if add:
         rest = add.group(1).strip()
+        if re.search(r"\bevery ?(?:day|morning|afternoon|evening|night|week|month|year|hour|weekday|" + "|".join(WEEKDAYS) + r")\b",
+                     rest, re.I):
+            return Request("unknown", message="I cannot repeat reminders yet, so nothing was set. Say it for one time, "
+                                              'like for example "remind me to water the plants at 9 am tomorrow".')
         due, remaining = extract_when(rest, now)
         if due is None:
             if not re.match(r"^(?:remind me\s*[,:]?\s*to\b|(?:set|add|make|create)\b)", body, flags=re.I):
                 return None                       # "remind me how to tie a tie" is an ordinary question
-            return Request("unknown", message="When should I remind you? For example: remind me to call mom in 20 minutes, or at 5 pm tomorrow.")
+            return Request("unknown", message="When should I remind you? Say it like for example \"remind me to call mom in 20 minutes\".")
         if isinstance(due, str):
             return Request("unknown", message=due)
         if not remaining:
-            return Request("unknown", message="What should I remind you about? For example: remind me to call mom at 5 pm.")
+            return Request("unknown", message="What should I remind you about? Say it like for example \"remind me to call mom at 5 pm\".")
         return Request("add", text=remaining[:MAX_TEXT], due=due)
 
     if re.search(r"\breminders?\b", lowered):
@@ -373,7 +407,7 @@ def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
             wanted = tail.group(1).strip() if tail else ""
             if wanted:
                 return Request("cancel", match=wanted)
-            return Request("unknown", message="Which reminder? Say its number, for example: cancel reminder 2. Say list my reminders to see them.")
+            return Request("unknown", message="Which reminder? Say its number, like for example \"cancel reminder 2\". To see them, say it like for example \"list my reminders\".")
         if set(lowered.split()) <= LIST_WORDS:
             return Request("list")
     return None

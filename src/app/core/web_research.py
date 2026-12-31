@@ -371,7 +371,8 @@ def store_page(library, page: PageText, observation_lock: bool = False) -> bool:
     if observation_lock or not page.text:
         return False
     attribution = "Retrieved %s from %s" % (page.fetched, page.host)
-    source_id = library.add_source(page.source, page.title or page.host, page.url, page.license, attribution)
+    # The same page saved again updates what is there instead of adding a second copy.
+    source_id = getattr(library, "_source_for", library.add_source)(page.source, page.title or page.host, page.url, page.license, attribution)
     return bool(library.add_document(source_id, page.url, page.title, page.text))
 
 

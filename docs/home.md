@@ -5,7 +5,7 @@ JazAI can tell you how things are at home: **is the front door closed**, **are a
 ## Set it up
 
 1. In Home Assistant open your profile page and create a **long-lived access token**.
-2. In JazAI open **Settings > Home > Home Assistant...**, type the address (for example `http://homeassistant.local:8123`), paste the token and click **Connect and list devices**.
+2. In JazAI open **Settings > Internet Access > Home > Home Assistant...**, type the address (for example `http://homeassistant.local:8123`), paste the token and click **Connect and list devices**.
 3. Tick the devices JazAI may tell you about and click **Save**. Ask using the names shown there.
 
 ## What to know
@@ -18,9 +18,9 @@ JazAI can tell you how things are at home: **is the front door closed**, **are a
 
 ## Changing things
 
-Open **Settings > Home > What JazAI may control** and tick devices. Then say, for example: **turn off the kitchen light**, **turn off all the lights**, **lock the front door**, **open the garage door**, **set the thermostat to 20**, **arm the alarm home**, **disarm the alarm**, **run movie night**.
+Open **Settings > Internet Access > Home > What JazAI may control** and tick devices. Then say, for example: **turn off the kitchen light**, **turn off all the lights**, **lock the front door**, **open the garage door**, **set the thermostat to 20**, **arm the alarm home**, **disarm the alarm**, **run movie night**.
 
-- JazAI asks the first time for each device and action. **Settings > Commands** can forget those answers.
+- JazAI asks the first time for each device and action. **Settings > Folder Access > Commands** can forget those answers.
 - Locks, alarms, doors, gates, heating, cooling, scenes and scripts are asked about **every time**, on the PC. A companion device cannot change them.
 - Switches and fans whose names suggest one of those are treated the same. A switch can power anything, so tick **Ask every time** for any that matters.
 - A question left open for more than a minute does nothing.

@@ -1063,18 +1063,42 @@ def step_voice(ctx):
         ctx.log("  JazAI works without it. Run Repair later to try again.")
 
 
+def make_shortcut_icon(ctx):
+    """JazAI.ico made from your app-icon.png, or None. An .ico file may hold the PNG as it is, behind a short header."""
+    try:
+        png = (ctx.paths.app / "src" / "app" / "branding" / "app-icon.png").read_bytes()
+        if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
+            return None
+        width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        if not (0 < width <= 256 and 0 < height <= 256):
+            return None
+        # One picture; 256 is written as 0. Kept outside "app", which an update swaps out.
+        header = (b"\0\0\1\0\1\0" + bytes((width % 256, height % 256, 0, 0)) + b"\1\0\x20\0"
+                  + len(png).to_bytes(4, "little") + (22).to_bytes(4, "little"))
+        icon = ctx.paths.root / "JazAI.ico"
+        icon.write_bytes(header + png)
+        return icon
+    except OSError:
+        return None
+
+
+def icon_part(icon):
+    return "$s.IconLocation='%s,0';" % ps_quote(icon) if icon else ""
+
+
 def step_shortcut(ctx):
     ctx.log("[7/8] Desktop shortcut")
     if os.name != "nt" or ctx.dry_run:
         ctx.log("  [skipped: not on Windows or dry run]")
         return
     link = desktop_folder() / "JazAI.lnk"
+    icon = make_shortcut_icon(ctx)
     script = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
-        "$s.TargetPath='%s';$s.Arguments='\"%s\"';$s.WorkingDirectory='%s';$s.Save()"
+        "$s.TargetPath='%s';$s.Arguments='\"%s\"';$s.WorkingDirectory='%s';"
         # Not started inside app: programs JazAI opens inherit the folder, and it must be free when an update swaps it.
         % tuple(map(ps_quote, (link, ctx.paths.venv_pythonw, ctx.paths.app / "src" / "app" / "ui" / "chat_app.py", ctx.paths.root)))
-    )
+    ) + icon_part(icon) + "$s.Save()"
     if run(ctx, ["powershell", "-NoProfile", "-Command", script], check=False) == 0:
         ctx.log("  Created %s" % link)
     else:       # for example Windows' Controlled folder access protecting the Desktop
@@ -1101,9 +1125,9 @@ def install_setup_tools(ctx):
     link = start_menu_link()
     script = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
-        "$s.TargetPath='%s';$s.Arguments='\"%s\"';$s.WorkingDirectory='%s';$s.Save()"
+        "$s.TargetPath='%s';$s.Arguments='\"%s\"';$s.WorkingDirectory='%s';"
         % tuple(map(ps_quote, (link, ctx.paths.venv_pythonw, tools / "jazai_setup_gui.py", tools)))
-    )
+    ) + icon_part(make_shortcut_icon(ctx)) + "$s.Save()"
     run(ctx, ["powershell", "-NoProfile", "-Command", script], check=False)
     ctx.log("  Added 'JazAI Setup' to the Start menu (Repair, Update, Backup, Restore, Diagnostics).")
 

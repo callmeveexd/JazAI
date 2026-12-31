@@ -1,4 +1,4 @@
-"""Settings > Home: the address, the token and the devices JazAI may read."""
+"""Settings > Internet Access > Home: the address, the token and the devices JazAI may read."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
