@@ -6,6 +6,8 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- **Internet lookups in the app.** Settings has a new Internet lookups section: the on/off switch (off by default), a Stop button, the websites you approved, a per-hour limit and the list of everything fetched. JazAI goes online only when you ask: "look up the moon on wikipedia", "read example.com/page", then "save that to my library" (kept as unverified). The answer is the page's own opening text with its source and date, not something the AI model writes. See `docs/web-research.md`.
+
 - **Safe internet reader (first piece).** JazAI can read one public web page, or ask Wikipedia, and hand back plain text marked unverified with its address and date. Off by default; it asks once per website, only opens public web addresses, never downloads files, keeps no cookies, limits itself to 20 lookups an hour, logs everything, and treats page text as data, never as orders. Not switched on in the app yet. See `docs/web-research.md`.
 
 - **Kiwix server client (first piece).** JazAI can now talk to a Kiwix server (`kiwix-serve`) running on this computer: list its books, search the whole archive and read an article as plain text, marked unverified. It only connects to this computer, stops at fixed size limits, and never downloads anything. Not switched on yet. See `docs/kiwix.md`.

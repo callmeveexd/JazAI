@@ -46,6 +46,8 @@ from app.core import companion
 from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
+from app.core import web_lookup, web_research
+from app.ui import web_research_panel
 from app.core import agenda
 from app.core import home
 from app.core import home_actions
@@ -1036,6 +1038,7 @@ class JazAIWindow(QMainWindow):
         self.add_voice_controls(layout)
         self.add_persona_controls(layout)
         self.add_command_controls(layout)
+        self.add_web_controls(layout)
         self.add_companion_controls(layout)
         self.add_calendar_controls(layout)
         self.add_home_controls(layout)
@@ -1539,6 +1542,9 @@ class JazAIWindow(QMainWindow):
         site = teardown.parse(message)
         if site is not None:
             return self.handle_teardown(message, site)
+        lookup = web_lookup.parse(message)
+        if lookup is not None:
+            return self.handle_web_lookup(message, lookup)
         action = commands.parse(message, commands.load_targets(), self.engine.persona_settings["name"])
         if action is None:
             return False
@@ -1829,6 +1835,91 @@ class JazAIWindow(QMainWindow):
         self.run_voice_task(lambda _progress: home.respond(request), reply_with,
                             lambda error: reply_with(error, "failed: " + error))
         return True
+
+    # ---- internet lookups: only when you ask, and only if you switched them on in Settings ----
+    def web_fetcher(self):
+        if getattr(self, "_web_fetcher", None) is None:
+            # No approve callback: a worker thread must never open a window. Websites are approved here, in handle_web_lookup.
+            self._web_fetcher = web_research.Fetcher(observation_lock=lambda: not self.engine.observation_enabled)
+        return self._web_fetcher
+
+    def add_web_controls(self, layout):
+        self.web_panel = web_research_panel.WebResearchPanel(self.web_fetcher(), self)
+        layout.addWidget(self.web_panel)
+
+    def handle_web_lookup(self, message, request):
+        self.say("You", "#79b8ff", message)
+        fetcher = self.web_fetcher()
+        reply = None
+        if request.kind == "save":
+            reply = self.save_last_web_page()
+        elif getattr(self, "web_busy", False):
+            reply = "I am still looking something up. Ask again in a moment."
+        elif not fetcher.enabled:
+            reply = "Internet lookups are off. You can turn them on in Settings, under Internet lookups."
+        elif fetcher.stopped:
+            reply = "Internet lookups are stopped. You can allow them again in Settings."
+        else:
+            for host in web_lookup.hosts_needed(request):
+                if host in fetcher.settings.get("approved_hosts", []):
+                    continue
+                if len(fetcher.settings.get("approved_hosts", [])) >= web_research.MAX_APPROVED:
+                    reply = "I already have a long list of approved websites. Forget some in Settings first."
+                elif web_research_panel.ask_site_approval(self, host, request.query):
+                    fetcher.settings.setdefault("approved_hosts", []).append(host)
+                    web_research.save_settings(fetcher.settings)
+                else:
+                    reply = "Okay, I will not open that website."
+                break
+            if reply is None:
+                self.web_busy = True
+                commands.log({"action": "web:" + request.kind, "text": message, "outcome": "started"})
+                self.set_hud("thinking")
+                self.run_voice_task(lambda _progress: web_lookup.run_safe(request, fetcher), self.web_lookup_done, self.web_lookup_failed)
+                reply = "Looking that up..."
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        return True
+
+    def web_lookup_done(self, outcome):
+        self.web_busy = False
+        self.set_hud("ready")
+        if outcome.page is not None:
+            self.last_web_page = outcome.page
+        text = outcome.text
+        self.last_command_reply = text
+        self.say("JazAI", "#8fd694", text)
+        self.hud.say(text.split("\n")[0])
+        self.speak_reply(" ".join(text.split("\n")[:2]))
+        panel = getattr(self, "web_panel", None)
+        if panel is not None:
+            panel.refresh()
+
+    def web_lookup_failed(self, error):
+        self.web_busy = False
+        self.set_hud("ready")
+        text = "I could not finish that lookup."
+        self.say("JazAI", "#8fd694", text)
+        self.speak_reply(text)
+
+    def save_last_web_page(self):
+        page = getattr(self, "last_web_page", None)
+        if page is None:
+            return "I have not read a page to save. Ask me to look something up first."
+        if not self.engine.observation_enabled:
+            return "Observation Lock is on, so I did not save anything."
+        library = getattr(self, "knowledge_library", None)
+        if library is None:
+            return "The Knowledge Library is not available right now."
+        try:
+            saved = web_research.store_page(library, page, observation_lock=False)
+        except Exception:
+            saved = False
+        if not saved:
+            return "I could not save that page."
+        if hasattr(self, "refresh_knowledge_status"):
+            self.refresh_knowledge_status()
+        return "Saved \"%s\" to your Knowledge Library. It is marked unverified." % (page.title or page.host)
 
     def add_command_controls(self, layout):
         heading = QLabel("Commands")
