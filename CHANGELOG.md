@@ -6,6 +6,8 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- **Kiwix server client (first piece).** JazAI can now talk to a Kiwix server (`kiwix-serve`) running on this computer: list its books, search the whole archive and read an article as plain text, marked unverified. It only connects to this computer, stops at fixed size limits, and never downloads anything. Not switched on yet. See `docs/kiwix.md`.
+
 - Home Assistant integration: Assist can talk to JazAI over the companion link (see home-assistant/README.md).
 
 - **Control your home, with your permission.** Tick devices under Settings > Home > What JazAI may control. JazAI asks the first time, and every time for locks, alarms, doors, heating and cooling. See `docs/home.md`.
