@@ -48,6 +48,7 @@ from app.core import reminders
 from app.core import teardown
 from app.core import agenda
 from app.core import home
+from app.core import home_actions
 from app.core import obsidian
 from app.core import obsidian_write
 from datetime import datetime
@@ -1528,6 +1529,10 @@ class JazAIWindow(QMainWindow):
         question = agenda.parse(message, datetime.now(), self.engine.persona_settings["name"])
         if question is not None:
             return self.handle_calendar(message, question)
+        change = home_actions.parse(message, home.load()["entities"], home_actions.load_control()["control"],
+                                    self.engine.persona_settings["name"])
+        if change is not None:
+            return self.handle_home_action(message, change)
         asked_home = home.parse(message, home.load()["entities"], self.engine.persona_settings["name"])
         if asked_home is not None:
             return self.handle_home(message, asked_home)
@@ -1723,10 +1728,86 @@ class JazAIWindow(QMainWindow):
         button = QPushButton("Home Assistant...")
         button.clicked.connect(lambda: self.open_home_settings())
         layout.addWidget(button)
+        control = QPushButton("What JazAI may control...")
+        control.clicked.connect(lambda: self.open_home_control())
+        layout.addWidget(control)
 
     def open_home_settings(self):
         from app.ui.home_dialog import HomeDialog
         HomeDialog(self, self.run_voice_task).exec()
+
+    def open_home_control(self):
+        from app.ui.home_control_dialog import HomeControlDialog
+        HomeControlDialog(self).exec()
+
+    def handle_home_action(self, message, request):
+        """Look at the device, ask if needed, then change it once. Nothing is changed without passing here."""
+        self.say("You", "#79b8ff", message)
+        asked, self.companion_asking = self.companion_asking, None
+        silent, self.silent_next_reply = self.silent_next_reply, False
+        self.last_command_reply = ""
+
+        def reply_with(text, outcome="ran"):
+            commands.log({"action": "home:action", "text": message, "outcome": outcome})
+            self.last_command_reply = text
+            self.say("JazAI", "#8fd694", text)
+            self.hud.say(text.split("\n")[0])
+            if not silent:
+                self.speak_reply(text)
+            if asked is not None:
+                self.companion_answer(asked, text)
+
+        def finish(text, outcome="ran"):
+            self.home_action_busy = False
+            reply_with(text, outcome)
+
+        def failed(error):
+            finish(error, "failed: " + error)
+
+        if "problem" in request:
+            reply_with(request["problem"], "not done")
+            return True
+        if getattr(self, "home_action_busy", False):
+            reply_with("I am still on the last home action. Nothing was changed; ask again in a moment.", "not done")
+            return True
+        self.home_action_busy = True
+
+        def decide(steps):
+            nonlocal asked, silent
+            if self.closing:
+                return
+            if asked is not None and any(step["sensitive"] for step in steps):
+                finish("That has to be asked on the PC itself, so nothing was changed.", "refused from a device")
+                return
+            approved = commands.load_approved()
+            if any(step["sensitive"] or step["key"] not in approved for step in steps):
+                every_time = any(step["sensitive"] for step in steps)
+                question = "You asked: " + message + "\n\nJazAI will:\n" + "\n".join("  " + step["shown"] for step in steps)
+                if asked is not None:
+                    question += "\n\nThis was asked from a companion device."
+                question += "\n\n" + ("JazAI asks about this every time." if every_time
+                                       else "If you choose Yes, it will not ask again for this.")
+                question = question.replace("<", "(")               # a name must not be able to format or hide the question
+                if asked is not None:
+                    # the device cannot wait for someone to walk to the PC: tell it now, and report here afterwards
+                    self.companion_answer(asked, "I am asking on the PC. Nothing changes unless you say yes there.")
+                    asked, silent = None, False
+                shown_at = time.monotonic()
+                answer = QMessageBox.question(self, "Change something at home?", question,
+                                              QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if answer != QMessageBox.Yes:
+                    finish("Okay, nothing was changed.", "declined")
+                    return
+                if time.monotonic() - shown_at > 60:
+                    finish("That question waited too long, so nothing was changed. Ask again.", "expired")
+                    return
+                approved = commands.load_approved()
+                approved.update(step["key"] for step in steps if not step["sensitive"])
+                self.save_approvals(approved)
+            self.run_voice_task(lambda _progress: home_actions.execute(steps), finish, failed)
+
+        self.run_voice_task(lambda _progress: home_actions.plan(request), decide, failed)
+        return True
 
     def handle_home(self, message, request):
         """Read on another thread: Home Assistant may be slow or away."""

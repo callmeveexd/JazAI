@@ -16,7 +16,7 @@ class HomeDialog(QDialog):
         self.resize(520, 560)
         settings = home.load()
         layout = QVBoxLayout(self)
-        note = QLabel("JazAI only reads. It cannot turn anything on or off.\nMake a long-lived access token on your "
+        note = QLabel("Ticking a device here lets JazAI read it. Changing it is allowed separately.\nMake a long-lived access token on your "
                       "Home Assistant profile page and paste it here.")
         note.setWordWrap(True)
         layout.addWidget(note)

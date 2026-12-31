@@ -18,7 +18,8 @@ from pathlib import Path
 
 from app.core import safe_files
 
-DOMAINS = ("light", "switch", "fan", "cover", "lock", "binary_sensor", "sensor", "climate", "input_boolean")
+DOMAINS = ("light", "switch", "fan", "cover", "lock", "binary_sensor", "sensor", "climate", "input_boolean",
+           "alarm_control_panel", "scene", "script")
 MAX_REPLY_BYTES = 20 * 1024 * 1024
 TIMEOUT = 8
 
