@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
-                               QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+                               QScrollArea, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from app.core import commands, safe_files, zim_library
+from app.core import commands, safe_files, zim_library, updater
 from app.core import platform_support as plat
 
 TABS = ("Voice / Persona", "Internet Access", "Wiki", "Folder Access", "About")
@@ -167,8 +168,28 @@ def _folders(window, layout):
 
 
 # ------------------------------------------------------------ about
+def changelog_text(root=None) -> str:
+    """CHANGELOG.md from its first released version on, for the About tab."""
+    try:
+        text = ((root or updater.app_root()) / "CHANGELOG.md").read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return "The changelog file could not be read."
+    start = re.search(r"^## \[\d", text, re.M)
+    return text[start.start():] if start else text
+
+
+def _changelog(window, layout):
+    _heading(layout, "What's new", "You are on JazAI %s. Newest changes are at the top." % updater.current_version())
+    window.changelog_view = QTextBrowser()
+    window.changelog_view.setOpenLinks(False)
+    window.changelog_view.setMarkdown(changelog_text())
+    window.changelog_view.setMinimumHeight(320)
+    layout.addWidget(window.changelog_view)
+
+
 def _about(window, layout):
     window.add_update_controls(layout)
+    _changelog(window, layout)
     _heading(layout, "Status")
     window.service_labels = [QLabel("Ollama: Checking"), QLabel("Hindsight: Checking")]
     for label in window.service_labels:

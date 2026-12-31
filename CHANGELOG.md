@@ -6,6 +6,13 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-31
+
+Tested with automated tests on Linux, not yet on Windows.
+
+- **Settings > About > What's new** shows the changelog.
+- **Fixed:** "what did the update do", "show me the changelog" and similar are answered from the changelog. Before, the AI model could make up an answer.
+
 ## [0.2.3] - 2026-12-30
 
 Tested with automated tests on Linux, not yet on Windows.

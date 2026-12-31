@@ -16,13 +16,14 @@ FACTS = (
     "- Pages: Chat, Brain, Settings, Knowledge Library, Browser.\n"
     "- Settings tabs: Voice / Persona, Internet Access (lookups, companion, calendar, home), Wiki (Kiwix permissions), "
     "Folder Access, About (updates, service status, model).\n"
+    "- Changelog: Settings > About > What's new. Never guess changes.\n"
     "- The Observation Lock button on the Chat page is locked by default: new conversation is not saved. Existing memory "
     "may still be used.\n"
     "- Internet lookups are off by default.\n"
-    "- The AI model runs on this computer in Ollama. No accounts or analytics.\n"
+    "- The AI model runs on this computer in Ollama.\n"
     "- Data on Windows: %LOCALAPPDATA%\\JazAI.\n"
     "- Backup and Restore are in JazAI Setup (Start menu). Backup does not include the memory database.\n"
-    "- .zim files: you cannot list or download them yourself. Never make up a list. The user types \"find zim for first aid\", "
+    "- .zim files: you cannot list or download them. Never make up a list. The user types \"find zim for first aid\", "
     "then \"download 1\". \"save wiki X\" keeps a Wikipedia article; \"what have you learned\" lists additions."
 )
 
@@ -48,7 +49,7 @@ _TEXT = {
             "memory can still be used to answer. The button at the top of the Chat page shows \"LOCKED - Conversation "
             "saving paused\" or \"UNLOCKED - Conversation saving enabled\"; click it to switch.",
     "update": "When a new release exists, a banner on the Chat page offers \"Update now\". You can also open Settings "
-              "> Updates and press \"Check for updates\", then \"Update now\". \"Go back to the previous version\" is "
+              "> About > Updates and press \"Check for updates\", then \"Update now\". \"Go back to the previous version\" is "
               "there too. A copy run from source does not update itself.",
     "data": "On Windows, JazAI keeps chats, memories, the Knowledge Library, reminders, settings and calendar copies in "
             "%LOCALAPPDATA%\\JazAI. On Linux it is ~/.local/share/JazAI and on macOS ~/Library/Application "
@@ -122,6 +123,11 @@ def _patterns(name: str):
         ("run", r"how (?:do|can) i run (?:a |the |my )?(?P<file>[\w-]+\.py|python (?:file|script|program))(?: (?:in|from) (?:the |a )?(?:terminal|powershell|command (?:prompt|line)|cmd))?"),
         ("version", r"(?:what|which) version (?:are you(?: running| on)?|of %s (?:is this|are you (?:running|on))|is %s)|what(?: is|'s) %s version" % (me, app, my)),
         ("new", r"(?:what(?: is|'s)|what has|what) (?:new|changed) (?:in|with) (?:%s engine|%s(?: (?:latest |new )?version)?|(?:this|the (?:latest|new)) (?:version|update|release)|%s (?:latest |new )?(?:version|update))" % (my, app, my)),
+        ("new", r"what (?:did|does) (?:the |this |that )?(?:(?:last|latest|new|recent) )?(?:%s )?(?:update|upgrade|version) (?:just )?(?:do|change|add|fix)(?:%s)?" % (app, in_app)),
+        ("new", r"what (?:was|is) (?:added|changed|fixed|new)(?: (?:in|with) (?:the |this )?(?:(?:last|latest|new|recent) )?(?:update|upgrade|version))?"),
+        ("new", r"what(?: is|'s) (?:in|different in) (?:the |this )(?:(?:last|latest|new|recent) )?(?:update|upgrade|version)"),
+        ("new", r"(?:what(?: is|'s) new|what(?: has|'s)? changed|what changed)(?: (?:since|after) (?:the )?(?:(?:last )?update))"),
+        ("new", r"(?:(?:show|read|open|list|see|view|where is|where's)(?: me)? )?(?:the )?(?:%s )?(?:full )?(?:change ?log|release notes|update notes|patch notes)" % app),
         ("home", _HOW + r"(?:(?:%s|use) home assistant%s|(?:connect|link) %s (?:to|with) home assistant)" % (_ADD, to_app, me)),
         ("companion", _HOW + r"(?:add|connect|pair|set up|setup|use) (?:a |the |my )?companion(?: device| board)?(?:%s)?" % to_app),
         ("companion", r"what(?: is|'s) (?:a |the )?companion device(?:%s)?" % in_app),
@@ -167,7 +173,7 @@ def whats_new(root=None) -> str:
         heads.append(line if len(line) <= 90 else line[:90].rsplit(" ", 1)[0] + "...")
     if not heads:
         return "I am JazAI %s, but I found no notes for it in CHANGELOG.md." % version
-    return "\n".join(["New in JazAI %s:" % version] + ["- " + h for h in heads[:8]] + ["Details are in CHANGELOG.md."])
+    return "\n".join(["New in JazAI %s:" % version] + ["- " + h for h in heads[:8]] + ["The full list is in Settings > About > What's new."])
 
 
 EXAMPLES = (
