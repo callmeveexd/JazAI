@@ -66,6 +66,13 @@ def save_settings(**changes):
 
 # ---- drawing
 def draw_orb(p, cx, cy, radius, state, t):
+    """Draws your avatar, or the orb, with its face centred on (cx, cy)."""
+    from app.ui import avatar           # it reads its settings from beside this module's
+    if not avatar.draw(p, cx, cy, radius, state, t):
+        draw_orb_only(p, cx, cy, radius, state, t)
+
+
+def draw_orb_only(p, cx, cy, radius, state, t):
     """Draws the orb with its face centred on (cx, cy)."""
     if state not in STATES:
         state = "ready"

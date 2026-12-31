@@ -1023,6 +1023,7 @@ class JazAIWindow(QMainWindow):
         self.add_model_controls(layout)
         self.add_voice_controls(layout)
         self.add_persona_controls(layout)
+        self.add_avatar_controls(layout)
         self.add_command_controls(layout)
         self.add_web_controls(layout)
         self.add_companion_controls(layout)
@@ -1038,6 +1039,27 @@ class JazAIWindow(QMainWindow):
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidget(page)
         self.pages.addWidget(scroll)
+
+    def add_avatar_controls(self, layout):
+        heading = QLabel("Avatar")
+        heading.setStyleSheet("font-size: 16px; font-weight: bold; margin-top: 8px;")
+        note = QLabel("Use your own picture, or make a face, instead of the orb.")
+        note.setWordWrap(True)
+        button = QPushButton("Change avatar...")
+        button.clicked.connect(self.open_avatar_settings)
+        layout.addWidget(heading)
+        layout.addWidget(note)
+        layout.addWidget(button)
+
+    def open_avatar_settings(self):
+        from app.ui import avatar, avatar_dialog
+        if not avatar_dialog.AvatarDialog(self).exec():
+            return
+        # The header shows it at once; the ring is still one click away.
+        self.hud.set_view("orb" if avatar.active() else self.hud.view, remember=avatar.active())
+        self.hud.orb.update()
+        if self.sprite_window is not None:
+            self.sprite_window.update()
 
     def update_observation_button(self):
         if self.observation_enabled:

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedWidget, 
 
 from app.ui import sprite as sprite_config
 from app.ui.sprite import SpriteWidget
+from app.ui import avatar
 
 STATES = ("ready", "listening", "thinking", "speaking", "offline")
 LABELS = {"ready": "ONLINE", "listening": "LISTENING", "thinking": "THINKING", "speaking": "SPEAKING", "offline": "OFFLINE"}
@@ -207,7 +208,7 @@ class HudHeader(QWidget):
     def set_view(self, mode, remember=False):
         self.view = "orb" if mode == "orb" else "ring"
         self.stack.setCurrentWidget(self.orb if self.view == "orb" else self.ring)
-        self.view_button.setText("Show ring" if self.view == "orb" else "Show orb")
+        self.view_button.setText("Show ring" if self.view == "orb" else "Show avatar" if avatar.active() else "Show orb")
         if remember:
             sprite_config.save_settings(header_view=self.view)
 
