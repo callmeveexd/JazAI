@@ -205,9 +205,9 @@ class ReleaseTests(Base):
         (ctx.paths.app / "src/app/ui/chat_app.py").write_text("old")
         archive = self.tmp / "n.zip"
         with zipfile.ZipFile(archive, "w") as zf:
-            zf.writestr("JazAI-0.2.0/src/app/ui/chat_app.py", "newer")
-            zf.writestr("JazAI-0.2.0/requirements.txt", "x")
-        entry = {"version": "0.2.0", "url": archive.as_uri(), "file": "n-%d.zip" % os.getpid(), "sha256": sha(archive.read_bytes())}
+            zf.writestr("JazAI-999.0.0/src/app/ui/chat_app.py", "newer")
+            zf.writestr("JazAI-999.0.0/requirements.txt", "x")
+        entry = {"version": "999.0.0", "url": archive.as_uri(), "file": "n-%d.zip" % os.getpid(), "sha256": sha(archive.read_bytes())}
         with mock.patch.object(js, "latest_release_entry", return_value=entry):
             js.step_app(ctx)
         self.assertEqual((ctx.paths.app / "src/app/ui/chat_app.py").read_text(), "newer")
