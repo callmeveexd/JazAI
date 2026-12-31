@@ -38,7 +38,9 @@ EXAMPLES = (
 
 _THINGS = r"(?:features|commands|tools|abilities|capabilities)"
 _ASK = re.compile(
-    r"(?:[./]help(?: tools?)?|(?:show me (?:the )?)?help tools?"
+    r"(?:(?:run|walk|go)(?: me)? (?:through|over) what you (?:can do(?: and (?:what you )?(?:can'?t|cannot)(?: do)?)?|(?:can'?t|cannot) do)"
+    r"|what (?:can'?t|cannot) you do"
+    r"|[./]help(?: tools?)?|(?:show me (?:the )?)?help tools?"
     r"|(?:can you |could you )?(?:what (?:all |else )?can you do(?: for me)?"
     r"|(?:(?:give|show|tell)(?: me)? )?(?:a |the )?(?:(?:full|complete|quick) )?(?:run ?down|list|overview|summary) of "
     r"(?:everything|all|what) (?:that )?you can do"
@@ -60,5 +62,7 @@ def text() -> str:
         lines.append("")
         lines.append(heading + (" (%s)" % note if note else ""))
         lines += ["  - " + example for example in examples]
-    lines += ["", "Anything else is ordinary chat with the AI model, which cannot do actions and can be wrong."]
+    lines += ["", "What I can't do: run programs or code, change JazAI's settings from chat, or open folders and apps you have not "
+              "listed. Anything else is ordinary chat with the AI model, which cannot do actions and can be wrong.",
+              "Several at once, done in order: 40 digits of pi then find a zim for first aid"]
     return "\n".join(lines)

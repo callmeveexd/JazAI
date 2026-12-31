@@ -6,6 +6,14 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-31
+
+Tested with automated tests on Linux, not yet on Windows.
+
+- **Several tasks in one message** are listed and done in order: the next starts when the one before has finished, including a search, download or question box. Actions use JazAI's own tools, writing and explaining go to the AI model one at a time. "stop tasks" ends the list. A task it cannot do is reported, not invented.
+- "Run through what you can do and can't do" shows the real list, including what JazAI cannot do.
+- The AI model stays loaded for 30 minutes after a reply, so a follow-up does not wait for it to load again. It keeps using memory during that time.
+
 ## [0.2.4] - 2026-12-31
 
 Tested with automated tests on Linux, not yet on Windows.

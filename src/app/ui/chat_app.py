@@ -51,6 +51,8 @@ from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
 from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library
+from app.core import task_list
+from app.ui.task_queue import TaskQueue
 from app.ui import web_research_panel
 from app.ui.browser_page import BrowserPage, DownloadRow
 from app.ui import ui_text
@@ -1618,6 +1620,8 @@ class JazAIWindow(QMainWindow):
 
     # ---- commands: open things, time, timers, volume, media ----
     def say(self, who, color, text):
+        if who == "You" and getattr(self, "listing_tasks", False):
+            return                          # the whole list is already on the screen
         if who == "JazAI":
             text = ui_text.t(text)
         safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -1748,8 +1752,41 @@ class JazAIWindow(QMainWindow):
         self.speak_reply(reply.split("\n")[0])
         return True
 
+    def known_action(self, task):
+        """Whether a fixed rule handles this task. Only looks: nothing is run or saved."""
+        name = self.engine.persona_settings["name"]
+        states = home.load()["entities"]
+        return bool(help_tools.asked(task, name) or subtasks.parse(task, name) is not None
+                    or obsidian_write.parse(task, name) is not None or skills.recognises(task, name)
+                    or reminders.parse(task, datetime.now(), name) is not None
+                    or agenda.parse(task, datetime.now(), name) is not None
+                    or home_actions.parse(task, states, home_actions.load_control()["control"], name) is not None
+                    or home.parse(task, states, name) is not None or teardown.parse(task) is not None
+                    or guide_lookup.parse(task, name) is not None or web_lookup.parse(task, name) is not None
+                    or getattr(commands.parse(task, commands.load_targets(), name), "kind", "unknown") != "unknown")
+
+    def queue_tasks(self, message, tasks):
+        self.say("You", "#79b8ff", message)
+        if getattr(self, "task_queue", None) is None:
+            self.task_queue = TaskQueue(self)
+        self.task_queue.add(tasks)
+        return True
+
     def try_command(self, message):
         name = self.engine.persona_settings["name"]
+        if not getattr(self, "listing_tasks", False) and getattr(self, "companion_asking", None) is None:
+            tasks = task_list.parse(message, self.known_action)
+            if tasks is not None:
+                return self.queue_tasks(message, tasks)
+            queue = getattr(self, "task_queue", None)
+            if queue is not None and queue.active() and subtasks.asks_to_stop(message):
+                left = queue.stop()
+                if getattr(self, "subtask_stop", None) is not None:
+                    self.subtask_stop.set()
+                self.say("You", "#79b8ff", message)
+                self.last_command_reply = "Stopped. %d task%s not started." % (left, "" if left == 1 else "s")
+                self.say("JazAI", "#8fd694", self.last_command_reply)
+                return True
         if help_tools.asked(message, name):
             self.say("You", "#79b8ff", message)
             self.last_command_reply = help_tools.text()

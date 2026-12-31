@@ -12,6 +12,7 @@ from app.core import memory_profile
 
 
 MAX_CONVERSATION_MESSAGES = 20
+KEEP_LOADED = "30m"       # Ollama unloads a model after 5 idle minutes by default; loading it again is slow
 REPLY_TIMEOUT_SECONDS = 300
 # Looking something up needs no language model, so a reply never waits longer than this for it.
 MEMORY_LOOKUP_TIMEOUT_SECONDS = 45
@@ -421,7 +422,8 @@ You are JazAI, a personal AI assistant.
                     "messages": messages,
                     "stream": False,
                     # Hidden reasoning can take minutes on a computer without a graphics card.
-                    "think": False
+                    "think": False,
+                    "keep_alive": KEEP_LOADED
                 },
                 timeout=REPLY_TIMEOUT_SECONDS
             )
@@ -490,7 +492,7 @@ You are JazAI, a personal AI assistant.
         try:
             response = requests.post(
                 self.ollama_url,
-                json={"model": self.model, "stream": False, "think": False,
+                json={"model": self.model, "stream": False, "think": False, "keep_alive": KEEP_LOADED,
                       "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request}]},
                 timeout=REPLY_TIMEOUT_SECONDS
             )
