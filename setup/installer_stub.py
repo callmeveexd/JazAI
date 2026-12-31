@@ -12,9 +12,10 @@ from pathlib import Path
 
 FILES = ("JazAI-Setup.ps1", "jazai_setup.py", "jazai_setup_gui.py", "components.lock.json", "TERMS.txt")
 CARRIED = ("JazAI-Ollama-CPU-*.zip", "python-*-amd64.exe", "JazAI-[0-9]*.zip")
-ACTIONS = ("menu", "install", "repair", "update", "diagnostics", "backup", "restore", "uninstall")
-FLAGS = {"--yes": "-Yes", "--dry-run": "-DryRun", "--with-node": "-WithNode",
-         "--no-voice": "-NoVoice", "--remove-data": "-RemoveData", "--accept-terms": "-AcceptTerms"}
+ACTIONS = ("menu", "install", "repair", "update", "diagnostics", "backup", "restore", "uninstall", "extras")
+FLAGS = {"--yes": "-Yes", "--dry-run": "-DryRun",
+         "--no-voice": "-NoVoice", "--remove-data": "-RemoveData", "--accept-terms": "-AcceptTerms",
+         "--with-zim": "-WithZim"}
 
 
 def bundle_dir() -> Path:

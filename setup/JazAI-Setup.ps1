@@ -6,7 +6,7 @@
 param(
   [string]$Action = "menu",
   [string]$OfflineDir = "",
-  [switch]$Yes, [switch]$DryRun, [switch]$WithNode, [switch]$RemoveData, [switch]$NoVoice, [switch]$AcceptTerms,
+  [switch]$Yes, [switch]$DryRun, [switch]$RemoveData, [switch]$NoVoice, [switch]$AcceptTerms, [switch]$WithZim,
   [string]$File = ""
 )
 $ErrorActionPreference = "Stop"
@@ -76,8 +76,8 @@ $arguments = @((Join-Path $here "jazai_setup.py"), $Action)
 if ($Yes) { $arguments += "--yes" }
 if ($termsAccepted) { $arguments += "--accept-terms" }
 if ($DryRun) { $arguments += "--dry-run" }
-if ($WithNode) { $arguments += "--with-node" }
 if ($NoVoice) { $arguments += "--no-voice" }
+if ($WithZim) { $arguments += "--with-zim" }
 if ($RemoveData) { $arguments += "--remove-data" }
 if ($File) { $arguments += @("--file", $File) }
 if ($OfflineDir) { $arguments += @("--offline-dir", $OfflineDir) }

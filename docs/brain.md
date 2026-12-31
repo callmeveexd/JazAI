@@ -12,5 +12,4 @@ so it needs no Node.js and no web component.
 
 Combining brains is a view only: it never copies, changes or deletes memories in any brain.
 
-Up to 300 memories per brain are drawn. The old Node-based Brain Dashboard is no longer started automatically; set
-`JAZAI_DASHBOARD=1` before starting JazAI to run it as before (needs Node.js).
+Up to 300 memories per brain are drawn.

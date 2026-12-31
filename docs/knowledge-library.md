@@ -7,7 +7,18 @@ Kiwix catalog search uses the public OPDS endpoint:
 https://library.kiwix.org/catalog/v2/entries
 
 Catalog search retrieves metadata only. No archive is downloaded automatically.
-The user selects an archive and imports a local `.zim` file.
+To get one, press **Download** under the results and confirm the size. JazAI saves it to
+`%LOCALAPPDATA%\JazAI\data\knowledge\zim`, keeps it only if it matches Kiwix's SHA-256, and adds its
+first 1,000 articles to the library. You can still import a `.zim` file you already have.
+
+## Asking for a guide
+
+"Pull up a guide how to ...", "put together a survival fire guide" and "search my zim files for ..."
+search your `.zim` files (the whole archive) and the library, and show the article's own text with the file
+it came from. Practical "how do I start / build / fix ..." questions do the same when you have a `.zim` file.
+The AI model does not rewrite these answers. Say "find a zim for ..." when nothing covers the subject.
+
+The **Browser** page shows web pages and `.zim` articles as plain text.
 
 For ZIM import, install the optional dependency:
 `py -m pip install -r requirements-knowledge-library.txt` (from source), or for the installed copy, in PowerShell:

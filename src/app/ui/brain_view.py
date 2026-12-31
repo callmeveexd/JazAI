@@ -667,7 +667,8 @@ class BrainPage(QWidget):
     def fit_picker(self):
         layout = self.picker.layout()
         layout.activate()
-        picker_h = max(layout.sizeHint().height(), layout.minimumSize().height()) + 4
+        # Wrapped text needs more height than sizeHint() says, so ask for the height at this width.
+        picker_h = max(layout.sizeHint().height(), layout.minimumSize().height(), layout.totalHeightForWidth(250)) + 4
         self.picker.setGeometry(14, 14, 250, picker_h)
         top = 14 + picker_h + 10
         if self.explore_collapsed:

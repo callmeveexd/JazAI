@@ -564,7 +564,7 @@ class UpdateRollbackTests(Base):
                 if pip and len(ran) == 1:
                     raise pip
             return 0
-        others = ("step_system", "step_ollama", "step_model", "step_node", "step_voice", "step_shortcut", "step_verify")
+        others = ("step_system", "step_ollama", "step_model", "step_voice", "step_shortcut", "step_verify")
         with mock.patch.multiple(js, **{name: mock.DEFAULT for name in others}), mock.patch.object(js, "run", run), \
                 mock.patch.object(js, "latest_release_entry", return_value=newest), \
                 mock.patch.object(js, "packages_import", return_value=imports, create=True):
@@ -601,7 +601,7 @@ class UpdateRollbackTests(Base):
                 seen.append(Path(command[-1]).read_text())
                 if len(seen) == 1:
                     raise js.SetupError("pip failed")
-        others = ("step_system", "step_ollama", "step_model", "step_node", "step_voice", "step_shortcut", "step_verify")
+        others = ("step_system", "step_ollama", "step_model", "step_voice", "step_shortcut", "step_verify")
         with mock.patch.multiple(js, **{name: mock.DEFAULT for name in others}), mock.patch.object(js, "run", run), \
                 mock.patch.object(js, "latest_release_entry", return_value=None), self.assertRaises(js.SetupError):
             js.update(ctx)
@@ -820,10 +820,9 @@ class SafeDataTests(Base):
 class LockTests(unittest.TestCase):
     def test_shipped_lock_is_valid(self):
         lock = js.load_lock()
-        for name in ("python", "ollama", "node"):
+        for name in ("python", "ollama"):
             self.assertTrue(lock[name]["url"].startswith("https://"))
         self.assertEqual(len(lock["python"]["sha256"]), 64)
-        self.assertEqual(len(lock["node"]["sha256"]), 64)
         self.assertEqual(len(lock["app"]["sha256"]), 64)
         self.assertTrue(lock["app"]["url"].startswith("https://github.com/callmeveexd/JazAI/releases/download/"))
         self.assertIn(lock["app"]["version"], lock["app"]["url"])

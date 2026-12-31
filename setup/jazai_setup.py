@@ -9,7 +9,7 @@ Rules this program follows:
   * Uninstall keeps your data unless you explicitly ask to delete it.
 
 Usage:  py jazai_setup.py [menu|install|repair|update|diagnostics|backup|restore|uninstall]
-Options: --yes  --dry-run  --offline-dir DIR  --with-node  --remove-data  --file BACKUP.zip  --accept-terms
+Options: --yes  --dry-run  --offline-dir DIR  --remove-data  --file BACKUP.zip  --accept-terms
 """
 import argparse
 import base64
@@ -71,15 +71,16 @@ class Paths:
 
 
 class Context:
-    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False, no_voice=False, model=None, accept_terms=False):
+    def __init__(self, yes=False, dry_run=False, offline_dir=None, remove_data=False, no_voice=False, model=None, accept_terms=False, with_zim=False):
         self.paths = Paths()
         self.yes = yes
         self.dry_run = dry_run
         self.offline_dir = Path(offline_dir) if offline_dir else None
-        self.with_node = with_node
         self.remove_data = remove_data
         self.no_voice = no_voice
         self.accept_terms = accept_terms
+        self.with_zim = with_zim
+        self.voice_chosen = False      # ticked in the extras window: step_voice does not ask a second time
         if model is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
             raise SetupError("That is not a valid model name: %s" % model)
         self.model = model
@@ -114,6 +115,16 @@ class Context:
         if not answer:
             return default
         return answer in ("y", "yes")
+
+    def choose_extras(self, items):
+        """items: [(key, label, help, ticked)]. Returns the ticked keys, or None to leave things as they are."""
+        if self.dry_run or self.yes:
+            return {key for key, _, _, ticked in items if ticked}
+        if os.name == "nt" and self.paths.venv_pythonw.is_file():
+            chosen = extras_window(self, items)
+            if chosen is not False:
+                return chosen
+        return {key for key, label, _, ticked in items if self.ask("Add %s?" % label, default=ticked)}
 
     def ask_terms(self, text):
         """Show the terms of use; True only when the user types AGREE."""
@@ -351,7 +362,7 @@ IN_USE = ("JazAI's program folder is in use, so nothing was changed (%s). Close 
 
 # ---------------------------------------------------------------- install steps
 def step_system(ctx):
-    ctx.log("[1/9] Checking this computer")
+    ctx.log("[1/8] Checking this computer")
     if os.name == "nt":
         import platform
         if platform.machine().lower() not in ("amd64", "x86_64"):
@@ -495,7 +506,7 @@ def import_offline_model(ctx, tag):
 
 
 def step_ollama(ctx):
-    ctx.log("[2/9] Ollama")
+    ctx.log("[2/8] Ollama")
     existing = find_ollama(ctx)
     if existing:
         ctx.log("  Found existing Ollama: %s (left as is)" % existing)
@@ -661,7 +672,7 @@ def roll_back_app(ctx):
 
 
 def step_app(ctx):
-    ctx.log("[3/9] JazAI application files")
+    ctx.log("[3/8] JazAI application files")
     entry = ctx.lock["app"]
     recover_interrupted_update(ctx)
     if not ctx.dry_run:
@@ -763,7 +774,7 @@ def install_app_from_zip(ctx, archive, work):
 
 
 def step_venv(ctx):
-    ctx.log("[4/9] Python packages")
+    ctx.log("[4/8] Python packages")
     kept = ctx.paths.root / "venv.old"
     if getattr(ctx, "rebuild_venv", False) and ctx.paths.venv.exists() and not ctx.dry_run:
         shutil.rmtree(kept, ignore_errors=True)
@@ -838,7 +849,7 @@ def saved_model_tag():
 
 
 def step_model(ctx):
-    ctx.log("[5/9] AI model")
+    ctx.log("[5/8] AI model")
     default = ctx.lock["model"]["default"]
     tag = ctx.model or saved_model_tag() or default
     if import_offline_model(ctx, tag):
@@ -866,16 +877,93 @@ def step_model(ctx):
         run(ctx, [str(ctx.paths.venv_python), "-c", code], env=_venv_env(ctx))
 
 
-def step_node(ctx):
-    ctx.log("[6/9] Node.js (not needed: the Brain page is built in)")
-    if not ctx.with_node:
-        ctx.log("  Skipped. Use --with-node only if you want the old web Brain Dashboard.")
+# ---------------------------------------------------------------- optional extras
+EXTRAS = (
+    ("voice", "Voice", "Talk to JazAI and hear it answer. About 1 GB, and a second Python (3.13) if needed."),
+    ("zim", ".zim file import", "Lets the Knowledge Library import .zim files you already have (libzim, GPL licence). No .zim file is downloaded."),
+)
+
+
+def extras_file(ctx) -> Path:
+    return ctx.paths.data / "config" / "setup-extras.json"
+
+
+def saved_extras(ctx) -> dict:
+    try:
+        data = json.loads(extras_file(ctx).read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_extras(ctx, data):
+    if ctx.dry_run:
         return
-    if shutil.which("npx"):
-        ctx.log("  Node.js already installed.")
+    try:
+        extras_file(ctx).parent.mkdir(parents=True, exist_ok=True)
+        extras_file(ctx).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        ctx.log("  Your choice of extras could not be saved.")
+
+
+def extras_window(ctx, items):
+    """The checkbox window, run with JazAI's own Python (it has the window toolkit). False: it could not be shown."""
+    with tempfile.TemporaryDirectory() as folder:
+        asked, answered = Path(folder) / "items.json", Path(folder) / "chosen.json"
+        asked.write_text(json.dumps(items), encoding="utf-8")
+        try:
+            code = subprocess.run([str(ctx.paths.venv_pythonw), str(HERE / "jazai_setup_gui.py"), "--choose-extras",
+                                   str(asked), str(answered)]).returncode
+            if code != 0:
+                return False
+            chosen = json.loads(answered.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+    return None if chosen is None else set(chosen)
+
+
+def step_extras(ctx, ask_again=False):
+    """Decide which extras to add. Asked once; Repair and Update reuse the answer; Extras asks again."""
+    saved = saved_extras(ctx)
+    chosen = saved.get("chosen")
+    chosen = set(chosen) if isinstance(chosen, list) else None
+    flags = ctx.with_zim or ctx.no_voice
+    if ask_again or (chosen is None and not flags):
+        start = chosen if chosen is not None else {"voice"}
+        answer = ctx.choose_extras([(key, label, text, key in start) for key, label, text in EXTRAS])
+        if answer is not None:
+            chosen = set(answer)
+            ctx.with_zim, ctx.no_voice = "zim" in chosen, "voice" not in chosen
+            ctx.voice_chosen = "voice" in chosen
+        else:
+            ctx.log("  No extras chosen. You can add them later with JazAI Setup > Extras.")
+            ctx.no_voice = True
+            return
+    elif chosen is not None:
+        ctx.with_zim = ctx.with_zim or "zim" in chosen
+        ctx.voice_chosen = "voice" in chosen and not ctx.no_voice
+        ctx.no_voice = ctx.no_voice or "voice" not in chosen
+    else:
+        return          # command-line options only: they decide, and nothing is remembered
+    saved["chosen"] = sorted(chosen)
+    save_extras(ctx, saved)
+
+
+def step_zim(ctx):
+    if not ctx.with_zim:
         return
-    installer = fetch(ctx, ctx.lock["node"])
-    run(ctx, ["msiexec", "/i", str(installer), "/passive"])
+    ctx.log("[optional] .zim file import (libzim, GPL-3.0-or-later, runs as a separate program)")
+    python = str(ctx.paths.venv_python)
+    requirements = ctx.paths.app / "requirements-knowledge-library.txt"
+    if not ctx.dry_run and not requirements.is_file():
+        ctx.log("  This version of JazAI has no .zim requirements. Skipped.")
+        return
+    try:
+        run(ctx, [python, "-m", "pip", "install", "--disable-pip-version-check", "--only-binary=:all:",
+                  *offline_pip_args(ctx, "wheels"), "-r", str(requirements)])
+    except (SetupError, OSError) as error:
+        ctx.log("  .zim import was not added: %s" % error)
+        ctx.log("  JazAI works without it. Run JazAI Setup > Extras to try again.")
 
 
 def desktop_folder():
@@ -930,7 +1018,7 @@ def voice_ready(ctx):
 
 
 def step_voice(ctx):
-    ctx.log("[7/9] Voice (optional: talk to JazAI and hear it answer, all on this computer)")
+    ctx.log("[6/8] Voice (optional: talk to JazAI and hear it answer, all on this computer)")
     if ctx.no_voice:
         ctx.log("  Skipped (--no-voice).")
         return
@@ -942,7 +1030,7 @@ def step_voice(ctx):
     if not ctx.dry_run and not (helper.is_file() and requirements.is_file()):
         ctx.log("  This version of JazAI has no voice files. Skipped.")
         return
-    if not ctx.ask("Add voice? It downloads speech packages and models (about 1 GB) and a second Python (3.13) if needed."):
+    if not ctx.voice_chosen and not ctx.ask("Add voice? It downloads speech packages and models (about 1 GB) and a second Python (3.13) if needed."):
         ctx.log("  Skipped. You can add voice later with Repair.")
         return
     try:
@@ -976,7 +1064,7 @@ def step_voice(ctx):
 
 
 def step_shortcut(ctx):
-    ctx.log("[8/9] Desktop shortcut")
+    ctx.log("[7/8] Desktop shortcut")
     if os.name != "nt" or ctx.dry_run:
         ctx.log("  [skipped: not on Windows or dry run]")
         return
@@ -1030,7 +1118,7 @@ def packages_import(ctx):
 
 
 def step_verify(ctx):
-    ctx.log("[9/9] Checking everything")
+    ctx.log("[8/8] Checking everything")
     problems = []
     if ctx.dry_run:
         ctx.log("  [dry run]")
@@ -1112,7 +1200,7 @@ def install(ctx):
     finally:
         ctx.hold_app = False
     commit_app(ctx)
-    for step in (step_model, step_node, step_voice, step_shortcut, step_verify):
+    for step in (step_model, step_extras, step_zim, step_voice, step_shortcut, step_verify):
         step(ctx)
     if ctx.dry_run:
         ctx.log("\nDry run finished. Nothing was changed.")
@@ -1148,6 +1236,17 @@ def update(ctx):
         ctx.refresh_app = False
 
 
+def extras(ctx):
+    """Add or change optional parts of an installed JazAI. Unticking does not uninstall anything."""
+    if not ctx.dry_run and not ctx.paths.venv_python.is_file():
+        raise SetupError("JazAI is not installed yet. Choose Install first.")
+    if not ctx.dry_run:
+        require_closed(ctx)
+    for step in (lambda c: step_extras(c, ask_again=True), step_zim, step_voice):
+        step(ctx)
+    ctx.log("\nDone. Unticked extras that were already installed stay installed.")
+
+
 # ---------------------------------------------------------------- diagnostics, backup, restore, uninstall
 def diagnostics(ctx):
     p = ctx.paths
@@ -1159,7 +1258,6 @@ def diagnostics(ctx):
              "Ollama installed: %s" % bool(find_ollama(ctx)),
              "Ollama running: %s" % url_ok(OLLAMA_URL),
              "Hindsight running: %s" % url_ok(HINDSIGHT_URL),
-             "Node.js (npx): %s" % bool(shutil.which("npx")),
              "App version: %s" % ((p.app / "VERSION").read_text(encoding="utf-8-sig").strip() if (p.app / "VERSION").is_file() else "unknown"),
              "Voice ready: %s" % voice_ready(ctx),
              "Free disk: %.1f GB" % (shutil.disk_usage(p.local.anchor or str(p.local)).free / 1024 ** 3)]
@@ -1259,7 +1357,7 @@ def uninstall(ctx):
     if p.root.resolve() != expected.resolve():
         raise SetupError("Refusing to remove an unexpected folder: %s" % p.root)
     ctx.log("Uninstall removes the JazAI program files and Desktop shortcut.")
-    ctx.log("It does not remove Python, Node.js, an Ollama you installed yourself, your downloaded AI models, the Hindsight memory database or your data.")
+    ctx.log("It does not remove Python, an Ollama you installed yourself, your downloaded AI models, the Hindsight memory database or your data.")
     ctx.log("JazAI's own Ollama copy (inside the JazAI folder) is removed with it.")
     if not ctx.ask("Remove JazAI?", default=False):
         return
@@ -1307,7 +1405,7 @@ def uninstall(ctx):
 # ---------------------------------------------------------------- menu and entry point
 ACTIONS = {
     "install": install, "repair": repair, "update": update, "diagnostics": diagnostics,
-    "backup": backup, "restore": restore, "uninstall": uninstall,
+    "backup": backup, "restore": restore, "uninstall": uninstall, "extras": extras,
 }
 
 
@@ -1317,7 +1415,7 @@ PROBLEMS = (SetupError, OSError, zipfile.BadZipFile, http.client.HTTPException)
 
 def menu(ctx):
     items = [("Install all", "install"), ("Repair", "repair"), ("Update", "update"),
-             ("Diagnostics", "diagnostics"), ("Backup", "backup"), ("Restore", "restore"), ("Uninstall", "uninstall")]
+             ("Diagnostics", "diagnostics"), ("Backup", "backup"), ("Restore", "restore"), ("Uninstall", "uninstall"), ("Extras", "extras")]
     while True:
         print("\nJazAI Setup")
         for number, (label, _) in enumerate(items, 1):
@@ -1342,14 +1440,15 @@ def main(argv=None):
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--offline-dir")
-    parser.add_argument("--with-node", action="store_true")
     parser.add_argument("--no-voice", action="store_true")
+    parser.add_argument("--with-zim", action="store_true", help="add .zim file import (libzim, GPL)")
     parser.add_argument("--accept-terms", action="store_true", help="agree to the terms of use (setup/TERMS.txt) without being asked")
     parser.add_argument("--model", help="AI model to use instead of the default (for example qwen3.5:4b)")
     parser.add_argument("--remove-data", action="store_true")
     parser.add_argument("--file")
     args = parser.parse_args(argv)
-    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data, args.no_voice, args.model, accept_terms=args.accept_terms)
+    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.remove_data, args.no_voice, args.model, accept_terms=args.accept_terms,
+                  with_zim=args.with_zim)
     try:
         if args.action == "menu":
             menu(ctx)

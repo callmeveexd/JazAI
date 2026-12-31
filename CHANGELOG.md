@@ -4,6 +4,19 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 [Releases page](https://github.com/callmeveexd/JazAI/releases). Version numbers follow
 `0.MINOR.PATCH` while JazAI is an early release.
 
+## [Unreleased]
+
+## [0.2.1] - 2026-12-30
+
+Tested with automated tests on Linux. The new page and downloads have not been run on Windows, and the download has not been tried against the real Kiwix servers.
+
+- **Answers from your .zim files.** "Pull up a guide how to ...", "put together a survival fire guide" and, when you have .zim files, practical "how do I start / build / fix ..." questions are answered with the article's own text and the file it came from.
+- **Download a .zim after you say yes.** "Find a zim for ..." searches the Kiwix catalog. A download starts only from the Download button, shows the size first, can be cancelled and is checked against Kiwix's SHA-256.
+- **Browser page.** Read a web page or a .zim article as plain text and save it to your Knowledge Library.
+- **The web Brain Dashboard is gone**, with its Node.js install step. The built-in Brain page is unchanged.
+- **Fixed:** the text in the Brains panel on the Brain page is no longer cut off.
+- **Optional extras as checkboxes.** Setup asks once which extras to add: voice and `.zim` file import. It runs the needed commands on your computer. **JazAI Setup > Extras** adds more later. No `.zim` file is downloaded.
+
 ## [0.2.0] - 2026-12-31
 
 New features, and fixes found while testing them. The new work was tested with automated tests on Linux, with Windows behaviour simulated and stand-ins for outside services. The companion firmware and JazAI Raz have not been tried on real hardware, and the Linux and macOS versions are early.

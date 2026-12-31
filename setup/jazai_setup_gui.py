@@ -4,6 +4,7 @@ Runs inside JazAI's own environment (PySide6). The first install is done by
 JazAI-Setup.ps1; uninstalling is done from there too, because a program cannot
 remove the folder it is running from.
 """
+import json
 import sys
 import threading
 from pathlib import Path
@@ -14,7 +15,7 @@ sys.path.insert(0, str(HERE))
 import jazai_setup as js  # noqa: E402
 from PySide6.QtCore import QObject, QThread, Signal, Slot  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -24,6 +25,7 @@ class Bridge(QObject):
     question = Signal(str, bool)
     finished = Signal(bool)
     terms = Signal(str)
+    extras = Signal(list)
 
 
 class GuiContext(js.Context):
@@ -60,6 +62,48 @@ class GuiContext(js.Context):
         self._answer = bool(value)
         self._event.set()
 
+    def choose_extras(self, items):
+        self._event.clear()
+        self.bridge.extras.emit(list(items))
+        self._event.wait()
+        return self._chosen
+
+    def answer_extras(self, chosen):
+        self._chosen = chosen
+        self._event.set()
+
+
+def extras_dialog(items, parent=None):
+    """A checkbox per optional part. Returns (dialog, boxes); the dialog is accepted when the user chooses Continue."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("JazAI optional extras")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("Tick what you want added. JazAI works without any of these."))
+    boxes = {}
+    for key, label, text, ticked in items:
+        box = QCheckBox(label[0].upper() + label[1:])
+        box.setChecked(bool(ticked))
+        layout.addWidget(box)
+        note = QLabel(text)
+        note.setWordWrap(True)
+        note.setIndent(24)
+        layout.addWidget(note)
+        boxes[key] = box
+    buttons = QDialogButtonBox()
+    buttons.addButton("Continue", QDialogButtonBox.ButtonRole.AcceptRole)
+    buttons.addButton("Skip", QDialogButtonBox.ButtonRole.RejectRole)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.setMinimumWidth(460)
+    return dialog, boxes
+
+
+def chosen_from(dialog, boxes):
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return [key for key, box in boxes.items() if box.isChecked()]
+
 
 class Worker(QThread):
     def __init__(self, context, action, file=None):
@@ -86,7 +130,7 @@ class Worker(QThread):
 
 class SetupWindow(QMainWindow):
     BUTTONS = [("Diagnostics", "diagnostics"), ("Repair", "repair"), ("Update", "update"),
-               ("Backup", "backup"), ("Restore", "restore")]
+               ("Backup", "backup"), ("Restore", "restore"), ("Extras", "extras")]
 
     def __init__(self):
         super().__init__()
@@ -98,6 +142,7 @@ class SetupWindow(QMainWindow):
         self.bridge.message.connect(self.add_text)
         self.bridge.question.connect(self.on_question)
         self.bridge.terms.connect(self.on_terms)
+        self.bridge.extras.connect(self.on_extras)
         self.bridge.finished.connect(self.on_finished)
 
         root = QWidget()
@@ -144,6 +189,10 @@ class SetupWindow(QMainWindow):
         layout.addWidget(buttons)
         self.context.answer(dialog.exec() == QDialog.DialogCode.Accepted)
 
+    @Slot(list)
+    def on_extras(self, items):
+        self.context.answer_extras(chosen_from(*extras_dialog(items, self)))
+
     @Slot(bool)
     def on_finished(self, ok):
         self.set_busy(False)
@@ -177,6 +226,11 @@ class SetupWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    if len(sys.argv) == 4 and sys.argv[1] == "--choose-extras":      # asked by the console setup
+        items = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        chosen = chosen_from(*extras_dialog(items))
+        Path(sys.argv[3]).write_text(json.dumps(chosen), encoding="utf-8")
+        return 0
     window = SetupWindow()
     window.show()
     return app.exec()

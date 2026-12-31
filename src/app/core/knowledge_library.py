@@ -126,7 +126,9 @@ class KnowledgeLibrary:
         out=[]
         for e in root.findall(f"{ATOM}entry"):
             links=[x.attrib.get("href","") for x in e.findall(f"{ATOM}link") if x.attrib.get("href")]
-            out.append({"title":e.findtext(f"{ATOM}title",default="Untitled"),
+            downloads=[{"href":x.attrib.get("href",""),"length":x.attrib.get("length","0") if x.attrib.get("length","0").isdigit() else "0"}
+              for x in e.findall(f"{ATOM}link") if x.attrib.get("type")=="application/x-zim"]
+            out.append({"downloads":downloads,"title":e.findtext(f"{ATOM}title",default="Untitled"),
               "summary":clean(e.findtext(f"{ATOM}summary",default=""))[:900],
               "id":e.findtext(f"{ATOM}id",default=""),"links":links})
         return out

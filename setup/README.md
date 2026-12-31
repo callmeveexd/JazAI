@@ -34,7 +34,7 @@ Installing adds **JazAI Setup** to the Start menu: a window with Diagnostics, Re
 
 ## Safety
 
-- Python, Ollama, Node.js and the JazAI app are checked against a pinned SHA-256 in `components.lock.json` and refused if they differ. **Update** checks a newer JazAI against the checksum published with its release.
+- Python, Ollama and the JazAI app are checked against a pinned SHA-256 in `components.lock.json` and refused if they differ. **Update** checks a newer JazAI against the checksum published with its release.
 - Python packages and models are fetched by pip, Ollama and the speech library, which do their own checks.
 - A download with no pinned checksum is refused.
 - Uninstall removes only JazAI's program files (with its own copy of Ollama) and shortcuts. Your settings, Knowledge Library and memory are kept.

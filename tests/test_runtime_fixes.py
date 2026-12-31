@@ -41,7 +41,7 @@ class Window(unittest.TestCase):
                         mock.patch.object(chat_app, "online", return_value=False),
                         # never the real services or data folder of the computer the tests run on
                         mock.patch.multiple(chat_app, OLLAMA_URL=NOWHERE, HINDSIGHT_URL=NOWHERE, HINDSIGHT_HEALTH_URL=NOWHERE,
-                                            DASHBOARD_URL=NOWHERE, APP_DATA_DIR=Path(folder.name) / "JazAI"),
+                                            APP_DATA_DIR=Path(folder.name) / "JazAI"),
                         mock.patch("app.core.knowledge_library.KnowledgeLibrary.__init__.__defaults__",
                                    (Path(folder.name) / "k.sqlite3",))):
             patcher.start()

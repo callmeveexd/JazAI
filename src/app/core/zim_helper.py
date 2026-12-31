@@ -29,12 +29,61 @@ class Extractor(HTMLParser):
             self.parts.append(data)
 
 
+def page_text(raw):
+    parser = Extractor()
+    parser.feed(raw.decode("utf-8", errors="replace"))
+    return re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
+
+
+def find(archive, query, limit):
+    """Search the whole archive: its full-text index if it has one, otherwise the titles."""
+    from libzim.reader import Archive
+    zim = Archive(archive)
+    paths = []
+    if zim.has_fulltext_index:
+        from libzim.search import Query, Searcher
+        paths = list(Searcher(zim).search(Query().set_query(query)).get_results(0, limit))
+    if not paths:
+        from libzim.suggestion import SuggestionSearcher
+        paths = list(SuggestionSearcher(zim).suggest(query).get_results(0, limit))
+    for path in paths:
+        path = getattr(path, "path", path)       # full-text results are objects, title suggestions are text
+        try:
+            yield {"path": path, "title": zim.get_entry_by_path(path).title}
+        except Exception:
+            continue
+
+
+def read(archive, path):
+    from libzim.reader import Archive
+    entry = Archive(archive).get_entry_by_path(path)
+    for _ in range(5):
+        if not entry.is_redirect:
+            break
+        entry = entry.get_redirect_entry()
+    item = entry.get_item()
+    if "html" not in str(item.mimetype).lower() and "text" not in str(item.mimetype).lower():
+        raise ValueError("That entry is not a text page.")
+    if item.size > 4_000_000:
+        raise ValueError("That page is too large to show.")
+    return {"path": entry.path, "title": entry.title, "text": page_text(bytes(item.content))[:200000]}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--archive", required=True)
     ap.add_argument("--limit", type=int, default=1000)
+    ap.add_argument("--search")
+    ap.add_argument("--read")
     a = ap.parse_args()
     try:
+        if a.search is not None:
+            for hit in find(a.archive, a.search, max(1, min(a.limit, 25))):
+                print(json.dumps(hit), flush=True)
+            return 0
+        if a.read is not None:
+            print(json.dumps(read(a.archive, a.read)), flush=True)
+            return 0
         from libzim.reader import Archive
         zim = Archive(a.archive)
         total = getattr(zim, "all_entry_count", None) or getattr(zim, "entry_count", 0)

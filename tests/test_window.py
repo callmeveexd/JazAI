@@ -65,7 +65,7 @@ class WindowTests(unittest.TestCase):
         base = "http://127.0.0.1:%d" % self.server.port
         config = self.folder / "JazAI" / "config"
         for patch in (mock.patch.dict(os.environ, {"LOCALAPPDATA": folder.name}),
-                      mock.patch.multiple(chat_app, OLLAMA_URL=base, HINDSIGHT_URL=base, HINDSIGHT_HEALTH_URL=base, DASHBOARD_URL=base,
+                      mock.patch.multiple(chat_app, OLLAMA_URL=base, HINDSIGHT_URL=base, HINDSIGHT_HEALTH_URL=base,
                                           APP_DATA_DIR=self.folder / "JazAI", CONFIG_DIR=config, MEMORY_FILE=config / "memory.json",
                                           OBSERVATION_FILE=config / "observation.json", CLOSE_WAIT_MS=300),
                       mock.patch.object(knowledge_library.KnowledgeLibrary.__init__, "__defaults__", (self.folder / "k" / "k.sqlite3",)),
@@ -106,7 +106,7 @@ class WindowTests(unittest.TestCase):
             self.assertIn("Checking", self.window.service_labels[0].text())
             self.quick(self.window.check_services)
             self.release.set()
-            self.until(lambda: "Online" in self.window.service_labels[2].text())
+            self.until(lambda: "Online" in self.window.service_labels[1].text())
 
     def test_the_knowledge_library_does_not_freeze_the_window(self):
         library = self.window.knowledge_library

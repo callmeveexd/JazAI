@@ -66,14 +66,6 @@ class ModelDefaults(unittest.TestCase):
         _, pulled, _ = self.run_step(ctx)
         self.assertEqual(pulled[0][-1], "qwen3.5:2b")
 
-    def test_node_is_skipped_unless_asked_for(self):
-        ctx = make_ctx(self.tmp)
-        asked = []
-        ctx.ask = lambda q, default=True: asked.append(q) or True
-        with mock.patch.object(js, "fetch", side_effect=AssertionError("must not download")):
-            js.step_node(ctx)
-        self.assertEqual(asked, [])
-
 
 if __name__ == "__main__":
     unittest.main()

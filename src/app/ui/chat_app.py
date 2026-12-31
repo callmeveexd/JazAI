@@ -49,8 +49,9 @@ from app.core import companion
 from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
-from app.core import web_lookup, web_research
+from app.core import guide_lookup, web_lookup, web_research, zim_library
 from app.ui import web_research_panel
+from app.ui.browser_page import BrowserPage, DownloadRow
 from app.ui import ui_text
 from app.core import agenda
 from app.core import platform_support as plat
@@ -76,7 +77,6 @@ MEMORY_FILE = CONFIG_DIR / "memory.json"
 OLLAMA_URL = "http://127.0.0.1:11434/api/tags"
 HINDSIGHT_URL = "http://127.0.0.1:8888"
 HINDSIGHT_HEALTH_URL = HINDSIGHT_URL + "/openapi.json"
-DASHBOARD_URL = "http://127.0.0.1:9999"
 
 
 def find_ollama():
@@ -105,10 +105,6 @@ def find_hindsight():
             return str(candidate)
 
     return None
-
-
-def find_npx():
-    return shutil.which("npx")
 
 
 def load_or_create_bank_id():
@@ -227,7 +223,7 @@ def stop_started_services():
     """Stop Hindsight only if this app started it. A Hindsight that was already
     running when JazAI opened is left alone."""
     stopped_memory = False
-    for name in ("voice", "dashboard", "hindsight"):
+    for name in ("voice", "hindsight"):
         with SERVICES_LOCK:
             process = STARTED_SERVICES.pop(name, None)
         if process is None or process.poll() is not None:
@@ -295,23 +291,6 @@ def start_required_services():
             ], env, name="hindsight")
 
     wait_until_online(HINDSIGHT_HEALTH_URL, 90, STARTED_SERVICES.get("hindsight"))
-
-    # The old Node-based Brain Dashboard only starts when JAZAI_DASHBOARD=1 (the Brain page no longer needs it).
-    if os.environ.get("JAZAI_DASHBOARD") == "1" and online(HINDSIGHT_HEALTH_URL) and not online(DASHBOARD_URL):
-        npx = find_npx()
-
-        if npx:
-            started = start_service([
-                npx,
-                "-y",
-                "@vectorize-io/hindsight-control-plane",
-                "--hostname", "127.0.0.1",
-                "--port", "9999",
-                "--api-url", HINDSIGHT_URL
-            ], name="dashboard")
-
-            if started:
-                wait_until_online(DASHBOARD_URL, 60)
 
 
 def thinking_line():
@@ -454,7 +433,7 @@ class JazAIWindow(QMainWindow):
             ("Chat", 0),
             ("Brain", 1),
             ("System Monitor", 2),
-            ("Settings", 3), ("Knowledge Library", 4)
+            ("Settings", 3), ("Knowledge Library", 4), ("Browser", 5)
         ]:
             button = QPushButton(name)
             button.setCheckable(True)
@@ -472,6 +451,7 @@ class JazAIWindow(QMainWindow):
         self.create_monitor_page()
         self.create_settings_page()
         self.create_knowledge_page()
+        self.create_browser_page()
 
         main.addLayout(sidebar, 1)
         main.addWidget(self.pages, 5)
@@ -657,8 +637,7 @@ class JazAIWindow(QMainWindow):
 
         self.service_labels = [
             QLabel("Ollama: Checking"),
-            QLabel("Hindsight: Checking"),
-            QLabel("Brain Dashboard (optional): Checking")
+            QLabel("Hindsight: Checking")
         ]
 
         refresh = QPushButton("Check Services")
@@ -703,6 +682,8 @@ class JazAIWindow(QMainWindow):
         self.knowledge_status = QLabel()
         layout.addWidget(title)
         layout.addWidget(note)
+        self.zim_downloads = DownloadRow(self.download_zim, self.stop_download)
+        layout.addWidget(self.zim_downloads)
         layout.addWidget(self.knowledge_query)
         layout.addLayout(row)
         self.add_obsidian_controls(layout)
@@ -758,6 +739,7 @@ class JazAIWindow(QMainWindow):
         self.knowledge_results.setPlainText("Searching Kiwix catalog...")
 
         def done(rows):
+            self.zim_downloads.show_items([item for item in map(zim_library.catalog_item, rows) if item])
             blocks = []
             for x in rows:
                 blocks.append("%s\n%s\nCatalog ID: %s\nLinks: %s" % (
@@ -1125,6 +1107,88 @@ class JazAIWindow(QMainWindow):
             )
 
         self.update_observation_button()
+
+    # ---- the Browser page: web pages and .zim articles as plain text ----
+    def create_browser_page(self):
+        self.browser_page = BrowserPage(self)
+        self.pages.addWidget(self.browser_page)
+
+    def handle_guide(self, message, request):
+        self.say("You", "#79b8ff", message)
+        if request.kind == "importer":
+            reply = ("The .zim importer is a checkbox: open JazAI Setup, choose Extras and tick .zim file import. "
+                     "Then use Import Existing ZIM on the Knowledge Library page.")
+        elif request.kind == "catalog":
+            reply = "Searching the Kiwix catalog..."
+            self.change_page(4)
+            self.knowledge_query.setText(request.query)
+            self.search_kiwix_catalog()
+        else:
+            reply = "Searching your files..."
+            asked = getattr(self, "companion_asking", None)
+            if asked is not None:
+                self.companion_asking = None            # a device is answered when the search is done
+            self.run_voice_task(lambda _progress: guide_lookup.answer(request.query, self.knowledge_library),
+                                lambda found: self.guide_done(found, asked),
+                                lambda error: self.guide_done(guide_lookup.Found("I could not finish that search."), asked))
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        return True
+
+    def guide_done(self, found, asked=None):
+        if found.body:
+            self.browser_page.show_text(found.title, found.body, found.source)
+        text = found.text
+        self.last_command_reply = text
+        self.say("JazAI", "#8fd694", text)
+        self.hud.say(text.split("\n")[0])
+        if asked is None:
+            self.speak_reply(" ".join(text.split("\n")[:2]))
+        else:
+            self.companion_answer(asked, text)          # the device speaks it
+
+    def download_zim(self, item):
+        """Only ever reached from the Download button, and asks once more with the size."""
+        if getattr(self, "zim_stop", None) is not None:
+            self.knowledge_status.setText("A download is already running.")
+            return
+        answer = QMessageBox.question(
+            self, "Download this archive?",
+            "%s\n%s\n\nSize: %s. It comes from download.kiwix.org or one of its mirrors and is checked against Kiwix's "
+            "checksum. The archive keeps its own license." % (item["title"], item["name"], zim_library.size_text(item["size"])))
+        if answer != QMessageBox.Yes:
+            return
+        stop = self.zim_stop = threading.Event()
+        self.zim_downloads.running(True)
+        library = self.knowledge_library
+
+        def work(progress):
+            path = zim_library.download(item, progress, stop.is_set)
+            progress("Downloaded. Adding its first articles to the library...")
+            try:
+                return path, library.import_zim(path), ""
+            except Exception as error:
+                return path, 0, str(error)
+
+        def done(result):
+            path, count, problem = result
+            self.zim_stop = None
+            self.zim_downloads.running(False)
+            self.knowledge_status.setText(
+                "Saved %s. %s" % (path.name, problem if problem else "%d articles added; the whole file can be searched." % count))
+
+        def failed(error):
+            self.zim_stop = None
+            self.zim_downloads.running(False)
+            self.knowledge_status.setText(str(error))
+
+        worker = self.run_voice_task(work, done, failed)
+        worker.progress.connect(self.knowledge_status.setText)
+
+    def stop_download(self):
+        if getattr(self, "zim_stop", None) is not None:
+            self.zim_stop.set()
+            self.knowledge_status.setText("Stopping the download...")
 
     def change_page(self, index):
         self.pages.setCurrentIndex(index)
@@ -1576,6 +1640,9 @@ class JazAIWindow(QMainWindow):
         site = teardown.parse(message)
         if site is not None:
             return self.handle_teardown(message, site)
+        guide = guide_lookup.parse(message)
+        if guide is not None:
+            return self.handle_guide(message, guide)
         lookup = web_lookup.parse(message)
         if lookup is not None:
             return self.handle_web_lookup(message, lookup)
@@ -2514,8 +2581,7 @@ class JazAIWindow(QMainWindow):
     def check_services(self):
         checks = [
             ("Ollama", OLLAMA_URL),
-            ("Hindsight", HINDSIGHT_HEALTH_URL),
-            ("Brain Dashboard (optional)", DASHBOARD_URL)
+            ("Hindsight", HINDSIGHT_HEALTH_URL)
         ]
 
         if self.checking_services:
@@ -2529,7 +2595,7 @@ class JazAIWindow(QMainWindow):
             for label, (name, _url), ok in zip(self.service_labels, checks, results):
                 label.setText(name + (": Online" if ok else ": Offline"))
 
-        self.run_voice_task(lambda _progress: [online(url) for _name, url in checks], done, lambda _error: done([False] * 3))
+        self.run_voice_task(lambda _progress: [online(url) for _name, url in checks], done, lambda _error: done([False] * len(checks)))
 
     def running_workers(self):
         workers = [self.worker, getattr(self, "model_worker", None)] + self.saving + list(self.voice_workers)

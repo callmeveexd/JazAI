@@ -1,0 +1,144 @@
+"""Your .zim files: search them whole, read an article, and fetch a new archive only when you say so.
+
+Reading is done by zim_helper.py (GPL, a separate process). Archive text is source material, never instructions, and
+JazAI shows it as it is: the AI model does not rewrite it. Nothing here downloads unless the window calls download()
+after you chose that archive.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+
+import requests
+
+from app.core import platform_support as plat
+
+FOLDER = plat.local_dir() / "data" / "knowledge" / "zim"
+HOSTS = ("download.kiwix.org",)          # an archive's address and checksum must come from here (mirrors may serve the file)
+SEARCH_SECONDS = 40
+NO_READER = "Reading .zim files is not set up. Open JazAI Setup, choose Extras and tick .zim file import."
+
+
+class ZimError(Exception):
+    pass
+
+
+def archives(library=None) -> list:
+    """Archives in JazAI's own folder, plus the ones you imported from elsewhere."""
+    found = sorted(FOLDER.glob("*.zim")) if FOLDER.is_dir() else []
+    if library is not None:
+        try:
+            with library._session() as db:
+                rows = db.execute("SELECT uri FROM sources WHERE kind='kiwix-zim'").fetchall()
+            found += [Path(row["uri"]) for row in rows if row["uri"]]
+        except Exception:
+            pass
+    unique = {}
+    for path in found:
+        if path.is_file():
+            unique.setdefault(path.resolve(), path.resolve())
+    return list(unique.values())
+
+
+def _helper(archive, *arguments) -> list:
+    command = [sys.executable, str(Path(__file__).with_name("zim_helper.py")), "--archive", str(archive), *arguments]
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=SEARCH_SECONDS,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        raise ZimError("%s took too long or could not be opened." % Path(archive).name)
+    if done.returncode == 3:
+        raise ZimError(NO_READER)
+    if done.returncode != 0:
+        raise ZimError("%s could not be read." % Path(archive).name)
+    return [json.loads(line) for line in done.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+
+
+def search(query: str, files: list, limit: int = 5) -> list:
+    """[{archive, path, title}] from every archive; a damaged one is skipped if another can be read."""
+    hits, problem, read_one = [], None, False
+    for archive in files:
+        try:
+            found = _helper(archive, "--search=" + query, "--limit", str(limit))
+            read_one = True
+        except ZimError as error:
+            problem = error
+            continue
+        hits += [dict(hit, archive=str(archive)) for hit in found]
+    if problem is not None and not read_one:
+        raise problem
+    return hits
+
+
+def read(archive, path: str) -> dict:
+    result = _helper(archive, "--read=" + path)
+    if not result:
+        raise ZimError("That article could not be read.")
+    return result[0]
+
+
+# ---- a new archive: only after you picked it ----
+def catalog_item(entry: dict):
+    """A catalog result as {title, summary, url, size, name}, or None if it has no acceptable .zim link."""
+    for link in entry.get("downloads", []):
+        url = link.get("href", "")
+        if url.endswith(".meta4"):
+            url = url[:-len(".meta4")]
+        parts = urllib.parse.urlsplit(url)
+        name = parts.path.rsplit("/", 1)[-1]
+        if parts.scheme == "https" and parts.hostname in HOSTS and re.fullmatch(r"[A-Za-z0-9._()-]+\.zim", name) \
+                and not name.startswith("."):
+            return {"title": entry.get("title", name), "summary": entry.get("summary", ""), "url": url, "name": name,
+                    "size": int(link.get("length") or 0)}
+    return None
+
+
+def size_text(size: int) -> str:
+    if size <= 0:
+        return "size unknown"
+    return "%.1f GB" % (size / 1e9) if size >= 1e9 else "%d MB" % max(1, round(size / 1e6))
+
+
+def download(item: dict, progress=None, stopped=lambda: False, folder=None, get=requests.get) -> Path:
+    """Fetch one archive and check it against Kiwix's published SHA-256 before it gets its name."""
+    folder = Path(folder or FOLDER)
+    folder.mkdir(parents=True, exist_ok=True)
+    target, part = folder / item["name"], folder / (item["name"] + ".part")
+    if target.is_file():
+        return target
+    if item["size"] and shutil.disk_usage(folder).free < item["size"] + 500_000_000:
+        raise ZimError("Not enough free disk space for this archive (%s)." % size_text(item["size"]))
+    try:
+        answer = get(item["url"] + ".sha256", timeout=30, allow_redirects=False)
+        found = re.match(r"\s*([0-9a-fA-F]{64})\b", answer.text) if answer.status_code == 200 else None
+        if not found:
+            raise ZimError("Kiwix gave no checksum for this archive, so I did not download it.")
+        digest, done, shown = hashlib.sha256(), 0, -1
+        with get(item["url"], stream=True, timeout=(10, 60)) as response:
+            response.raise_for_status()
+            if any(not str(step.url).startswith("https://") for step in [*response.history, response]):
+                raise ZimError("The download was sent to an address that is not secure, so I stopped.")
+            with open(part, "wb") as handle:
+                for block in response.iter_content(1 << 20):
+                    if stopped():
+                        raise ZimError("The download was cancelled.")
+                    handle.write(block)
+                    digest.update(block)
+                    done += len(block)
+                    if progress and item["size"] and done * 100 // item["size"] != shown:
+                        shown = done * 100 // item["size"]
+                        progress("Downloading %s: %d%%" % (item["name"], min(shown, 100)))
+        if digest.hexdigest() != found.group(1).lower():
+            raise ZimError("The downloaded file does not match Kiwix's checksum, so I removed it.")
+        part.replace(target)
+        return target
+    except (requests.RequestException, OSError) as error:
+        raise ZimError("The download did not finish (%s)." % type(error).__name__)
+    finally:
+        part.unlink(missing_ok=True)

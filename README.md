@@ -38,7 +38,8 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 **Talk and remember**
 - **Local chat** with `qwen3.5:2b` through [Ollama](https://ollama.com). Nothing goes to a cloud AI service. A model advisor checks your memory, graphics card and disk and suggests a bigger model if yours can run it ([docs/model-advisor.md](docs/model-advisor.md)).
 - **Long-term memory** (Hindsight), a separate private bank per installation. The **Observation Lock** is on by default: nothing you say is saved until you unlock it.
-- **Knowledge Library**: search offline knowledge and import `.zim` archives. Imported text is always marked unverified ([docs/knowledge-library.md](docs/knowledge-library.md)).
+- **Knowledge Library**: search offline knowledge, import `.zim` archives, or download one after you say yes. Ask for a guide and JazAI shows the article with its source.
+- **Browser**: read a web page or `.zim` article as plain text. Imported text is always marked unverified ([docs/knowledge-library.md](docs/knowledge-library.md)).
 - **Obsidian notes**: point JazAI at your vault and it reads your Markdown notes into the Knowledge Library, read only and marked unverified. It skips hidden folders and any folder you name, re-reads only what changed, and never changes a note ([docs/obsidian.md](docs/obsidian.md)). Say "make a note: ..." and it creates a new file in one folder of your vault, after asking the first time.
 - **Voice** (optional): hold a button to talk and hear replies. Speech recognition and speech output run on your PC ([docs/voice.md](docs/voice.md)).
 - **Personality**: pick the assistant's name (also its wake word), what it calls you, and a speaking style ([docs/personality.md](docs/personality.md)).
@@ -72,13 +73,14 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 | Brain | The 3D memory map with the chat laid over it. |
 | System Monitor | Shows whether Ollama and Hindsight are running. |
 | Settings | Model, voice, commands, personality, companion and updates. |
-| Knowledge Library | Search offline knowledge, search the Kiwix catalog, import a `.zim` file. |
+| Knowledge Library | Search offline knowledge, search the Kiwix catalog, download or import a `.zim` file. |
+| Browser | Read a web page or a `.zim` article as plain text. |
 
 ## Privacy
 
 - The model and the memory service run on your computer.
 - With the Observation Lock on, new messages are not saved. Existing memory can still be used to answer.
-- On its own, JazAI contacts GitHub (to see if a new release exists; nothing about you is sent) and nothing else. The Kiwix catalog is searched only when you click its button, and a website teardown reads only the site you name, after you say yes. A calendar link you add is read every 30 minutes. If you set them up, JazAI also talks to your Home Assistant, and fetches a web page or Wikipedia article when you ask it to look something up. Everything JazAI can contact is listed in [docs/privacy.md](docs/privacy.md).
+- On its own, JazAI contacts GitHub (to see if a new release exists; nothing about you is sent) and nothing else. The Kiwix catalog is searched only when you click its button, and a website teardown reads only the site you name, after you say yes. A `.zim` file is downloaded only when you press Download and say yes. A calendar link you add is read every 30 minutes. If you set them up, JazAI also talks to your Home Assistant, and fetches a web page or Wikipedia article when you ask it to look something up. Everything JazAI can contact is listed in [docs/privacy.md](docs/privacy.md).
 - Voice runs on your PC. Setup downloads the speech models once; after that no audio leaves it.
 - Replies from the model can never trigger commands, reminders or teardowns: those are recognized by plain rules in what you type or say.
 
