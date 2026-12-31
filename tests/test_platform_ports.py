@@ -156,7 +156,7 @@ class NothingWindowsOnly(unittest.TestCase):
     FORBIDDEN = (r"subprocess\.CREATE_NO_WINDOW", r'Path\.home\(\) / "AppData"', r'"notepad\.exe"', r"os\.startfile",
                  r"ctypes\.windll")
     ALLOWED = {"platform_support.py": FORBIDDEN, "commands.py": (r"ctypes\.windll",), "model_advisor.py": (r"ctypes\.windll",),
-               "chat_app.py": (r"ctypes\.windll",),
+               "chat_app.py": (r"ctypes\.windll",), "ui_text.py": (r"ctypes\.windll",),
                "home.py": (r"ctypes\.windll",)}        # bringing the window forward, Windows only
 
     def test_no_stray_windows_calls(self):

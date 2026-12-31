@@ -16,6 +16,7 @@ from pathlib import Path
 import requests
 
 from PySide6.QtCore import QThread, Signal, QTimer
+from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
@@ -48,6 +49,7 @@ from app.core import reminders
 from app.core import teardown
 from app.core import web_lookup, web_research
 from app.ui import web_research_panel
+from app.ui import ui_text
 from app.core import agenda
 from app.core import platform_support as plat
 from app.core import home
@@ -308,6 +310,10 @@ def start_required_services():
 
             if started:
                 wait_until_online(DASHBOARD_URL, 60)
+
+
+def thinking_line():
+    return "<i>%s</i>" % ui_text.markup("JazAI is thinking...")
 
 
 class ChatWorker(QThread):
@@ -1068,7 +1074,7 @@ class JazAIWindow(QMainWindow):
             )
             self.chat_display.append(
                 "<b style='color:#ff7777'>"
-                "Could not save observation setting:</b> "
+                + ui_text.markup("Could not save observation setting:") + "</b> "
                 + str(error)
             )
 
@@ -1105,16 +1111,16 @@ class JazAIWindow(QMainWindow):
         )
 
         self.chat_display.append(
-            "<b style='color:#79b8ff'>You:</b> "
+            "<b style='color:#79b8ff'>%s:</b> " % ui_text.markup("You")
             + safe_message
         )
 
         if not self.services_ready.is_set():
             self.chat_display.append(
-                "<i style='color:#aaaaaa'>JazAI is still starting its AI and memory services. "
-                "Your message is answered as soon as they are ready.</i>"
+                "<i style='color:#aaaaaa'>%s</i>" % ui_text.markup(
+                    "JazAI is still starting its AI and memory services. Your message is answered as soon as they are ready.")
             )
-        self.chat_display.append("<i>JazAI is thinking...</i>")
+        self.chat_display.append(thinking_line())
         self.send_button.setEnabled(False)
 
         self.set_hud("thinking")
@@ -1136,7 +1142,7 @@ class JazAIWindow(QMainWindow):
     def remove_thinking_message(self):
         # Not simply the last line: a reminder, a timer or a finished command can have written below it meanwhile.
         block = self.chat_display.document().lastBlock()
-        while block.isValid() and block.text() != "JazAI is thinking...":
+        while block.isValid() and block.text() != QTextDocumentFragment.fromHtml(thinking_line()).toPlainText():
             block = block.previous()
         if not block.isValid():
             return
@@ -1161,7 +1167,7 @@ class JazAIWindow(QMainWindow):
         )
 
         self.chat_display.append(
-            "<b style='color:#8fd694'>JazAI:</b> " + safe
+            "<b style='color:#8fd694'>%s:</b> " % ui_text.markup("JazAI") + safe
         )
 
         self.send_button.setEnabled(True)
@@ -1181,7 +1187,7 @@ class JazAIWindow(QMainWindow):
         )
 
         self.chat_display.append(
-            "<b style='color:#ff7777'>Error:</b> "
+            "<b style='color:#ff7777'>%s</b> " % ui_text.markup("Error:")
             + safe_error
         )
 
@@ -1191,8 +1197,9 @@ class JazAIWindow(QMainWindow):
 
     def show_not_saved(self):
         self.chat_display.append(
-            "<i style='color:#d9a441'>That message was not saved to memory: the memory service did not take it. "
-            "If this keeps happening, close JazAI and open it again.</i>"
+            "<i style='color:#d9a441'>%s</i>" % ui_text.markup(
+                "That message was not saved to memory: the memory service did not take it. "
+                "If this keeps happening, close JazAI and open it again.")
         )
 
     # ---- the orb as its own window
@@ -1365,7 +1372,7 @@ class JazAIWindow(QMainWindow):
         self.talk_button.setEnabled(self.voice_ready)
         self.talk_button.setText("Hold to talk" if self.voice_ready else "Voice unavailable")
         safe = error.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        self.chat_display.append("<i style='color:#aaaaaa'>Voice: " + safe + "</i>")
+        self.chat_display.append("<i style='color:#aaaaaa'>%s " % ui_text.markup("Voice:") + safe + "</i>")
 
     def stop_voice(self):
         self.set_hud("ready")
@@ -1432,8 +1439,10 @@ class JazAIWindow(QMainWindow):
 
     # ---- commands: open things, time, timers, volume, media ----
     def say(self, who, color, text):
+        if who == "JazAI":
+            text = ui_text.t(text)
         safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
-        self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, who, safe))
+        self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, ui_text.markup(who), safe))
         if who == "JazAI":
             self.last_answer = text
 
@@ -2124,7 +2133,7 @@ class JazAIWindow(QMainWindow):
             return
         self.engine.reply_will_be_spoken = True
         self.say("You (companion)", "#79b8ff", text)
-        self.chat_display.append("<i>JazAI is thinking...</i>")
+        self.chat_display.append(thinking_line())
         self.send_button.setEnabled(False)
         self.set_hud("thinking")
         self.new_chat_worker(text)
@@ -2546,6 +2555,9 @@ def main():
     name = instance_name()
     if show_running_instance(name):
         return
+    problem = ui_text.install(app)      # your wording and icon, before the first window
+    if problem:
+        QMessageBox.warning(None, "JazAI wording", problem)
     opened = []
     server = listen_for_second_start(name, lambda: opened[0] if opened else None)
     try:

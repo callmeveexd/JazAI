@@ -10,6 +10,7 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
+from app.ui import ui_text
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSlider, QTabWidget, QTextEdit, QVBoxLayout,
@@ -462,7 +463,7 @@ class BrainMapView(QWidget):
         p.fillRect(self.rect(), QColor("#0b0e14"))
         if not self.nodes or not self.pos:
             p.setPen(QColor("#8b93a7"))
-            p.drawText(self.rect().adjusted(40, 0, -40, 0), Qt.AlignCenter | Qt.TextWordWrap, self.message)
+            p.drawText(self.rect().adjusted(40, 0, -40, 0), Qt.AlignCenter | Qt.TextWordWrap, ui_text.t(self.message))
             return
         proj = self.project_all()
         focus = self.selected or self.hover
