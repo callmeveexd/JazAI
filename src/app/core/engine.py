@@ -455,6 +455,29 @@ You are JazAI, a personal AI assistant.
 
         return answer
 
+    def complete(self, instructions, request):
+        """One model call for a sub task: no memory lookup, nothing saved, not part of the conversation."""
+        try:
+            response = requests.post(
+                self.ollama_url,
+                json={"model": self.model, "stream": False, "think": False,
+                      "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request}]},
+                timeout=REPLY_TIMEOUT_SECONDS
+            )
+            response.raise_for_status()
+            answer = response.json()["message"]["content"]
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            raise RuntimeError("The AI model (%s) did not finish a sub task. Is Ollama running?" % self.model) from error
+        if not isinstance(answer, str) or not answer.strip():
+            raise RuntimeError("The AI model (%s) sent an empty reply to a sub task." % self.model)
+        return answer.strip()
+
+    def note_exchange(self, user_message, answer):
+        """Keeps a finished job in this conversation, so that you can ask about it next."""
+        self.conversation += [{"role": "user", "content": user_message},
+                              {"role": "assistant", "content": answer[:4000]}]
+        self.conversation = self.conversation[-MAX_CONVERSATION_MESSAGES:]
+
     def reset_conversation(self):
 
         self.conversation = []

@@ -6,6 +6,14 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
+- **Fixed:** catalog results had no Download button, because Kiwix's links are on `lb.download.kiwix.org`.
+- **"Grab ifixit english zim"** (also "get", "download", "fetch") searches the catalog, picks the closest match in that language and asks to download it. It is saved where JazAI searches it.
+- "How do I solder / disassemble / unclog ..." questions also search your `.zim` files.
+- **Sub tasks.** "Sub agent: ..." or "break this down: ..." splits a job into up to four steps, works on each with the local model and combines them. It writes text and code; it does not run anything. "Stop tasks" ends it.
+- **`.help tools`** lists the actions JazAI understands, with a wording for each.
+
 ## [0.2.1] - 2026-12-30
 
 Tested with automated tests on Linux. The new page and downloads have not been run on Windows, and the download has not been tried against the real Kiwix servers.

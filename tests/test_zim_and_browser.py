@@ -46,6 +46,8 @@ class ParseTests(unittest.TestCase):
         cases = {"pull up a guide how to start a fire": ("guide", "start a fire"),
                  "put together a survival fire guide": ("guide", "survival fire guide"),
                  "find a zim for first aid": ("catalog", "first aid"),
+                 "can you grab ifix-it english kiwix zim": ("catalog", "ifix-it english"),
+                 "download the ifixit zim": ("catalog", "ifixit"),
                  "search my zim files for knots": ("guide", "knots"),
                  "how do I get the zim importer?": ("importer", "")}
         for said, (kind, query) in cases.items():
@@ -60,6 +62,33 @@ class ParseTests(unittest.TestCase):
             self.assertEqual(guide_lookup.parse("how do I start a fire").kind, "guide")
             self.assertIsNone(guide_lookup.parse("how do I make you talk faster"))
             self.assertIsNone(guide_lookup.parse("how are you today"))
+
+    def test_spoken_wordings_and_things_that_are_not_requests(self):
+        for said, query in {"grab the ifixit zim for me": "ifixit", "download wikipedia zim please": "wikipedia",
+                            "Grab the iFixit zim, please.": "ifixit", "hey jazai grab ifixit english zim": "ifixit english",
+                            "go get the ifixit zim": "ifixit", "ok now download the ifixit zim": "ifixit",
+                            "i want the ifixit zim": "ifixit", "download ifixit zim in english": "ifixit english",
+                            "download zim ifixit": None, "get me the kiwix zim for ifixit": "ifixit",
+                            "grab ifixit from kiwix": "ifixit"}.items():
+            if query is not None:
+                with self.subTest(said=said):
+                    self.assertEqual(guide_lookup.parse(said).query, query)
+        for said in ("download the zim", "get a zim", "get my zim", "get the latest zim", "download the kiwix zim"):
+            self.assertEqual(guide_lookup.parse(said).kind, "which", said)
+        with mock.patch.object(zim_library, "archives", return_value=[Path("a.zim")]):
+            for said in ("get all files in the folder and make a zim", "download a python script that extracts a zim",
+                         "find files ending in .zim", "get rid of the ifixit zim", "how do i remove the last commit in git",
+                         "how to replace text in a string", "how can i patch things up with my friend"):
+                found = guide_lookup.parse(said)
+                self.assertTrue(found is None, (said, found))
+        self.assertEqual(zim_library.split_language("french cooking"), ("french cooking", ""))
+        self.assertEqual(zim_library.split_language("wikipedia in spanish"), ("wikipedia", "spa"))
+        self.assertIsNone(zim_library.best_item([{"title": "Cats", "name": "cats.zim"}], "ifixit"))
+
+    def test_language_and_best_match(self):
+        self.assertEqual(zim_library.split_language("ifix-it english"), ("ifix-it", "eng"))
+        items = [{"title": "Wiki", "name": "wiki.zim"}, {"title": "iFixit in English", "name": "ifixit_en.zim"}]
+        self.assertEqual(zim_library.best_item(items, "ifix-it english")["name"], "ifixit_en.zim")
 
     def test_keywords(self):
         self.assertEqual(guide_lookup.keywords("how to put together a survival fire"), "survival fire")
@@ -90,8 +119,11 @@ class ArchiveTests(unittest.TestCase):
 
 
 class Reply:
-    def __init__(self, data=b"", text="", url="https://download.kiwix.org/zim/a.zim", status=200):
-        self.data, self.text, self.url, self.status_code, self.history = data, text, url, status, []
+    def __init__(self, data=b"", text="", status=200, location=""):
+        self.data, self.text, self.status_code, self.headers = data, text, status, {"Location": location}
+
+    def close(self):
+        pass
 
     def __enter__(self):
         return self
@@ -109,8 +141,16 @@ class Reply:
 class DownloadTests(unittest.TestCase):
     ITEM = {"name": "a.zim", "url": "https://download.kiwix.org/zim/a.zim", "size": 4, "title": "A", "summary": ""}
 
-    def get(self, checksum, final="https://mirror.example/a.zim"):
-        return lambda url, **_kw: Reply(text=checksum + "  a.zim") if url.endswith(".sha256") else Reply(b"data", url=final)
+    def get(self, checksum, mirror="https://mirror.example/a.zim", seen=None):
+        def get(url, **_kw):
+            if seen is not None:
+                seen.append(url)
+            if url.endswith(".sha256"):
+                return Reply(text=checksum + "  a.zim")
+            if url == self.ITEM["url"]:
+                return Reply(status=302, location=mirror)
+            return Reply(b"data")
+        return get
 
     def test_only_a_matching_file_is_kept(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -120,11 +160,18 @@ class DownloadTests(unittest.TestCase):
             good = self.get(hashlib.sha256(b"data").hexdigest())
             self.assertEqual(zim_library.download(self.ITEM, folder=folder, get=good).read_bytes(), b"data")
 
-    def test_cancel_and_insecure_redirect_leave_nothing(self):
+    def test_a_plain_http_mirror_is_asked_over_https(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as folder:
+            zim_library.download(self.ITEM, folder=folder, get=self.get(hashlib.sha256(b"data").hexdigest(),
+                                                                         "http://mirror.example/a.zim", seen))
+        self.assertEqual(seen[-1], "https://mirror.example/a.zim")
+
+    def test_cancel_and_strange_redirect_leave_nothing(self):
         digest = hashlib.sha256(b"data").hexdigest()
         with tempfile.TemporaryDirectory() as folder:
             for kwargs in ({"stopped": lambda: True, "get": self.get(digest)},
-                           {"get": self.get(digest, "http://mirror.example/a.zim")}):
+                           {"get": self.get(digest, "file:///etc/passwd")}):
                 with self.assertRaises(zim_library.ZimError):
                     zim_library.download(self.ITEM, folder=folder, **kwargs)
             self.assertEqual(list(Path(folder).iterdir()), [])
@@ -134,6 +181,8 @@ class DownloadTests(unittest.TestCase):
             return {"title": "T", "downloads": [{"href": href, "length": "5"}]}
         good = zim_library.catalog_item(entry("https://download.kiwix.org/zim/x/a_2026-01.zim.meta4"))
         self.assertEqual((good["name"], good["size"]), ("a_2026-01.zim", 5))
+        balanced = zim_library.catalog_item(entry("https://lb.download.kiwix.org/zim/ifixit/ifixit_en_all_2026-12.zim"))
+        self.assertEqual(balanced["name"], "ifixit_en_all_2026-12.zim")
         for bad in ("http://download.kiwix.org/a.zim", "https://evil.example/a.zim", "https://download.kiwix.org/..zim",
                     "https://download.kiwix.org/a.exe"):
             self.assertIsNone(zim_library.catalog_item(entry(bad)), bad)

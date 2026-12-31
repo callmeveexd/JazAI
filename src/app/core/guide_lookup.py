@@ -12,15 +12,49 @@ from dataclasses import dataclass
 
 from app.core import web_lookup, zim_library
 
-_LEAD = web_lookup._LEAD
 _PATTERNS = [
     ("importer", r".*\b(?:get|install|add|set ?up|command for|command to get)\b.*\bzim (?:import(?:er)?|reader|support)\b.*"),
-    ("catalog", r"(?:find|get|search for|download) (?:me )?(?:a |the )?\.?zim(?: file| archive)? (?:for|about|on) (?P<q>.+)"),
     ("guide", r"(?:pull up|find|get|show|give|open|bring up)(?: me)? (?:a |the |some )?guide (?:on how to |how to |on |to |for |about )(?P<q>.+)"),
     ("guide", r"(?:put together|make|write|create|give me)(?: me)? (?:a |an )?(?P<q>(?:[\w'-]+ ){1,4}guide(?: (?:on|to|for|about) .+)?)"),
-    ("howto", r"how (?:do (?:i|you|we) |to |can i )(?P<q>(?:start|light|build|make|put together|treat|purify|filter|tie|cook|fix|repair|survive|find|splint|grow|preserve) (?!.*\b(?:you|your|jazai)\b).+)"),
+    ("howto", r"how (?:do (?:i|you|we) |to |can i )(?P<q>(?:start|light|build|make|put together|treat|purify|filter|tie|cook|fix|repair|disassemble|solder|unclog|survive|find|splint|grow|preserve) (?!.*\b(?:you|your|jazai)\b).+)"),
     ("guide", r"(?:search|check) (?:my |the )?(?:zim(?: files?| archives?)?|library|offline files) (?:for|about) (?P<q>.+)"),
 ]
+
+
+_VERB = r"(?:find|get|grab|fetch|download|pull|search for|i want|i need)(?: me)?(?: a| an| the| that| my)?(?: latest)?"
+_WORDS = r"(?:[\w'-]+ ?)"
+_LANG = "|".join(zim_library.LANGUAGES)
+_ZIM = (r"%s(?: (?P<pre>%s{0,4}?))??(?: ?kiwix)? ?\.?zim(?: file| archive)?(?: (?:for|about|on|of) (?P<post>%s{1,5}?))?"
+        r"(?: (?:in )?(?P<lang>%s))?(?: from kiwix)?" % (_VERB, _WORDS, _WORDS, _LANG))
+_FROM = r"%s (?P<pre>%s{1,4}?) from kiwix" % (_VERB, _WORDS)
+_EMPTY = {"a", "an", "the", "my", "that", "it", "this", "latest", "another", "new", "kiwix", "zim", "some", "one"}
+_NOT_A_TOPIC = {"make", "making", "build", "rid", "of", "script", "folder", "guide", "how", "open", "ending", "and", "all",
+                "files", "extracts", "delete", "remove"}
+
+
+def normalise(text: str, name: str = "JazAI") -> str:
+    """Lower case without the name, politeness and commas, so that spoken and typed requests read the same."""
+    t = " ".join(re.sub(r"[,;:!?]+", " ", text.lower()).split()).strip(" .")
+    names = "|".join({"jazai", re.escape(name.lower())})
+    t = re.sub(r"^(?:(?:hey|ok|okay) )?(?:(?:%s) )?" % names, "", t)
+    lead = r"^(?:(?:ok|okay|now|so|go ahead and|go|please|can you|could you|will you|would you) )+"
+    t = re.sub(lead, "", t)
+    return re.sub(r"(?: (?:please|for me|thanks|thank you|now))+$", "", t)
+
+
+def catalog_request(t: str):
+    """"grab ifixit english zim" -> the words to search the catalog for, "" if none were given, None if it is not one."""
+    match = re.fullmatch(_ZIM, t) or re.fullmatch(_FROM, t)
+    if not match:
+        return None
+    found = match.groupdict()
+    words = ((found.get("pre") or "") + " " + (found.get("post") or "")).split()
+    if _NOT_A_TOPIC & set(words):
+        return None
+    words = [w for w in words if w not in _EMPTY]
+    if words and words[-1] == "in":
+        words.pop()
+    return " ".join(words + ([found["lang"]] if words and found.get("lang") else []))
 
 
 @dataclass
@@ -37,19 +71,23 @@ class Found:
     source: str = ""
 
 
-def parse(text: str):
+def parse(text: str, name: str = "JazAI"):
     raw = " ".join((text or "").split())
     if not raw or len(raw.split()) > web_lookup.MAX_WORDS:
         return None
-    lowered = re.sub(_LEAD, "", raw.lower().strip(" ?!."))
-    for kind, pattern in _PATTERNS:
-        match = re.fullmatch(pattern, lowered)
+    t = normalise(raw, name)
+    importer = _PATTERNS[0]
+    if re.fullmatch(importer[1], t):
+        return Request("importer")
+    topic = catalog_request(t)
+    if topic is not None:
+        return Request("catalog", topic[:200]) if topic else Request("which")
+    for kind, pattern in _PATTERNS[1:]:
+        match = re.fullmatch(pattern, t)
         if match:
-            query = (match.groupdict().get("q") or "").strip(" ?!.,;:\"'")
-            if kind != "importer" and not query:
-                return None
-            if kind == "howto" and not zim_library.archives():
-                return None             # nothing of yours to read from: the AI model answers as before
+            query = match.group("q").strip(" ?!.,;:\"'")
+            if not query or (kind == "howto" and not zim_library.archives()):
+                return None             # for a how-to with nothing of yours to read from, the AI model answers as before
             return Request("guide" if kind == "howto" else kind, query[:200])
     return None
 

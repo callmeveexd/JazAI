@@ -49,7 +49,7 @@ from app.core import companion
 from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
-from app.core import guide_lookup, web_lookup, web_research, zim_library
+from app.core import guide_lookup, help_tools, subtasks, web_lookup, web_research, zim_library
 from app.ui import web_research_panel
 from app.ui.browser_page import BrowserPage, DownloadRow
 from app.ui import ui_text
@@ -682,6 +682,7 @@ class JazAIWindow(QMainWindow):
         self.knowledge_status = QLabel()
         layout.addWidget(title)
         layout.addWidget(note)
+        zim_library.clean_partial()
         self.zim_downloads = DownloadRow(self.download_zim, self.stop_download)
         layout.addWidget(self.zim_downloads)
         layout.addWidget(self.knowledge_query)
@@ -731,7 +732,7 @@ class JazAIWindow(QMainWindow):
         self.knowledge_task(lambda _progress: self.knowledge_library.search(query, 12), done,
                             lambda error: QMessageBox.critical(self, "Knowledge search failed", error))
 
-    def search_kiwix_catalog(self):
+    def search_kiwix_catalog(self, *_clicked, offer=False, asked=None):
         query = self.knowledge_query.text().strip()
         if not query:
             QMessageBox.information(self, "Kiwix Catalog", "Enter a search phrase first.")
@@ -739,16 +740,26 @@ class JazAIWindow(QMainWindow):
         self.knowledge_results.setPlainText("Searching Kiwix catalog...")
 
         def done(rows):
-            self.zim_downloads.show_items([item for item in map(zim_library.catalog_item, rows) if item])
+            items = [item for item in map(zim_library.catalog_item, rows) if item]
+            self.zim_downloads.show_items(items)
+            best = zim_library.best_item(items, query)
+            if best is not None:
+                self.zim_downloads.select(best)
             blocks = []
             for x in rows:
                 blocks.append("%s\n%s\nCatalog ID: %s\nLinks: %s" % (
                     x["title"], x["summary"], x["id"], " | ".join(x["links"][:3])))
             self.knowledge_results.setPlainText("\n\n".join(blocks) or "No catalog matches found.")
+            if offer:
+                # Not from inside this callback: a question box would keep the search buttons greyed out.
+                QTimer.singleShot(0, lambda: self.offer_zim(best, asked))
 
-        self.knowledge_task(
-            lambda _progress: self.knowledge_library.search_kiwix_catalog(query), done,
-            lambda error: self.knowledge_results.setPlainText("Kiwix catalog request failed. Check internet access.\n" + error))
+        def failed(error):
+            self.knowledge_results.setPlainText("Kiwix catalog request failed. Check internet access.\n" + error)
+            if offer:
+                self.tell_zim("I could not reach the Kiwix catalog. Check your internet connection.", asked)
+
+        self.knowledge_task(lambda _progress: self.knowledge_library.search_kiwix_catalog(query), done, failed)
 
     def import_knowledge_zim(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select ZIM archive", "", "ZIM archives (*.zim)")
@@ -1118,11 +1129,16 @@ class JazAIWindow(QMainWindow):
         if request.kind == "importer":
             reply = ("The .zim importer is a checkbox: open JazAI Setup, choose Extras and tick .zim file import. "
                      "Then use Import Existing ZIM on the Knowledge Library page.")
+        elif request.kind == "which":
+            reply = "Which one? Say what it is about, for example: grab ifixit english zim."
         elif request.kind == "catalog":
             reply = "Searching the Kiwix catalog..."
             self.change_page(4)
             self.knowledge_query.setText(request.query)
-            self.search_kiwix_catalog()
+            asked = getattr(self, "companion_asking", None)
+            if asked is not None:
+                self.companion_asking = None            # a device is answered when the search is done
+            self.search_kiwix_catalog(offer=True, asked=asked)
         else:
             reply = "Searching your files..."
             asked = getattr(self, "companion_asking", None)
@@ -1146,6 +1162,26 @@ class JazAIWindow(QMainWindow):
             self.speak_reply(" ".join(text.split("\n")[:2]))
         else:
             self.companion_answer(asked, text)          # the device speaks it
+
+    def tell_zim(self, text, asked=None):
+        self.say("JazAI", "#8fd694", text)
+        if asked is not None:
+            self.companion_answer(asked, text)
+
+    def offer_zim(self, item, asked=None):
+        """After "grab ... zim": say what was found and, on this PC, ask to download it."""
+        if item is None:
+            self.tell_zim("I found no close match. Pick one from the list on the Knowledge Library page, or try other words.", asked)
+        elif (zim_library.FOLDER / item["name"]).is_file():
+            self.tell_zim("You already have %s. Ask me for a guide from it." % item["title"], asked)
+        elif getattr(self, "zim_stop", None) is not None:
+            self.tell_zim("A download is already running. Ask again when it is done.", asked)
+        elif asked is not None:                        # a device cannot answer the question box
+            self.tell_zim("I found %s. Download it from JazAI on the PC." % item["title"], asked)
+        else:
+            self.tell_zim("I found %s (%s). Answer the box to download it." % (
+                item["title"], zim_library.size_text(item["size"])))
+            self.download_zim(item)
 
     def download_zim(self, item):
         """Only ever reached from the Download button, and asks once more with the size."""
@@ -1176,14 +1212,22 @@ class JazAIWindow(QMainWindow):
             self.zim_downloads.running(False)
             self.knowledge_status.setText(
                 "Saved %s. %s" % (path.name, problem if problem else "%d articles added; the whole file can be searched." % count))
+            self.say("JazAI", "#8fd694", "I saved %s. %s" % (
+                path.name, "It could not be read yet: " + problem if problem else "You can ask me for guides from it now."))
 
         def failed(error):
             self.zim_stop = None
             self.zim_downloads.running(False)
             self.knowledge_status.setText(str(error))
+            self.say("JazAI", "#8fd694", str(error))
+
+        def report(text):
+            self.knowledge_status.setText(text)
+            if text.startswith("Downloaded."):
+                self.zim_downloads.cancel.hide()        # nothing left to cancel while it is read
 
         worker = self.run_voice_task(work, done, failed)
-        worker.progress.connect(self.knowledge_status.setText)
+        worker.progress.connect(report)
 
     def stop_download(self):
         if getattr(self, "zim_stop", None) is not None:
@@ -1550,7 +1594,9 @@ class JazAIWindow(QMainWindow):
     def say(self, who, color, text):
         if who == "JazAI":
             text = ui_text.t(text)
-        safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+        safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        # Indentation is kept, so that code copied from the chat still runs.
+        safe = re.sub(r"(?m)^[ \t]+", lambda m: "&nbsp;" * len(m.group(0).expandtabs(4)), safe).replace("\n", "<br>")
         self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, ui_text.markup(who), safe))
         if who == "JazAI":
             self.last_answer = text
@@ -1620,7 +1666,58 @@ class JazAIWindow(QMainWindow):
         self.speak_reply(reply)
         return True
 
+    # ---- sub tasks: one job split into steps for the local model; text only, nothing is run ----
+    def handle_subtasks(self, message, job):
+        self.say("You", "#79b8ff", message)
+        if getattr(self, "subtask_stop", None) is not None:
+            reply = "I am still on the last sub tasks. Say stop tasks to end them."
+        else:
+            stop = self.subtask_stop = threading.Event()
+            reply = "I will split this into sub tasks and work through them. On this computer that can take several minutes."
+            ready = self.services_ready
+
+            def work(progress):
+                ready.wait(600)
+                return subtasks.run(job, self.engine.complete, progress, lambda: stop.is_set() or CLOSING.is_set())
+
+            def done(result):
+                self.subtask_stop = None
+                self.set_hud("ready")
+                _steps, answer = result
+                if answer is None:
+                    self.say("JazAI", "#8fd694", "I stopped the sub tasks.")
+                    return
+                self.engine.note_exchange(message, answer)
+                self.say("JazAI", "#8fd694", answer)
+                self.speak_reply("The sub tasks are done.")
+
+            def failed(error):
+                self.subtask_stop = None
+                self.set_hud("ready")
+                self.say("JazAI", "#8fd694", error)
+
+            self.set_hud("thinking")
+            worker = self.run_voice_task(work, done, failed)
+            worker.progress.connect(lambda text: self.say("JazAI", "#8fd694", text))
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        return True
+
     def try_command(self, message):
+        if help_tools.asked(message, self.engine.persona_settings["name"]):
+            self.say("You", "#79b8ff", message)
+            self.last_command_reply = help_tools.text()
+            self.say("JazAI", "#8fd694", self.last_command_reply)     # shown, not read aloud: it is long
+            return True
+        if subtasks.asks_to_stop(message) and getattr(self, "subtask_stop", None) is not None:
+            self.subtask_stop.set()
+            self.say("You", "#79b8ff", message)
+            self.last_command_reply = "Stopping after the step I am on."
+            self.say("JazAI", "#8fd694", self.last_command_reply)
+            return True
+        job = subtasks.parse(message, self.engine.persona_settings["name"])
+        if job is not None:
+            return self.handle_subtasks(message, job)
         note = obsidian_write.parse(message, self.engine.persona_settings["name"])
         if note is not None:
             return self.handle_note(message, note)
@@ -1640,7 +1737,7 @@ class JazAIWindow(QMainWindow):
         site = teardown.parse(message)
         if site is not None:
             return self.handle_teardown(message, site)
-        guide = guide_lookup.parse(message)
+        guide = guide_lookup.parse(message, self.engine.persona_settings["name"])
         if guide is not None:
             return self.handle_guide(message, guide)
         lookup = web_lookup.parse(message)
@@ -2607,6 +2704,8 @@ class JazAIWindow(QMainWindow):
             return
         self.closing = True
         CLOSING.set()
+        if getattr(self, "zim_stop", None) is not None:
+            self.zim_stop.set()             # so the half-downloaded file is removed
         if getattr(self, "sprite_window", None) is not None:
             self.sprite_window.remember_position()
             self.sprite_window.close()

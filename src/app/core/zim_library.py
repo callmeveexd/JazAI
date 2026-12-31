@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -20,7 +21,9 @@ import requests
 from app.core import platform_support as plat
 
 FOLDER = plat.local_dir() / "data" / "knowledge" / "zim"
-HOSTS = ("download.kiwix.org",)          # an archive's address and checksum must come from here (mirrors may serve the file)
+# An archive's address and checksum must come from Kiwix itself (mirrors may serve the file).
+HOSTS = ("download.kiwix.org", "lb.download.kiwix.org")
+LANGUAGES = {"english": "eng", "spanish": "spa", "french": "fra", "german": "deu", "italian": "ita", "portuguese": "por"}
 SEARCH_SECONDS = 40
 NO_READER = "Reading .zim files is not set up. Open JazAI Setup, choose Extras and tick .zim file import."
 
@@ -44,6 +47,15 @@ def archives(library=None) -> list:
         if path.is_file():
             unique.setdefault(path.resolve(), path.resolve())
     return list(unique.values())
+
+
+def clean_partial(folder=None):
+    """Remove half-downloaded files left by a download that was cut off."""
+    for part in Path(folder or FOLDER).glob("*.zim.part"):
+        try:
+            part.unlink()
+        except OSError:
+            pass
 
 
 def _helper(archive, *arguments) -> list:
@@ -99,6 +111,43 @@ def catalog_item(entry: dict):
     return None
 
 
+def split_language(words: str):
+    """"ifixit english" -> ("ifixit", "eng"): the catalog searches titles, and takes the language separately."""
+    parts = words.split()
+    # Only at the end ("wikipedia in spanish"): "french cooking" and "learning spanish" are about the language.
+    if len(parts) < 2 or parts[-1].lower() not in LANGUAGES or parts[-2].lower() in ("learn", "learning", "speak", "study"):
+        return words, ""
+    kept = parts[:-2] if parts[-2].lower() == "in" and len(parts) > 2 else parts[:-1]
+    return " ".join(kept), LANGUAGES[parts[-1].lower()]
+
+
+def best_item(items: list, words: str):
+    """The result that matches the most search words; the catalog's own order decides a tie."""
+    wanted = [w for w in re.findall(r"[a-z0-9]+", split_language(words)[0].lower().replace("-", ""))]
+
+    def score(item):
+        name = (item["title"] + " " + item["name"]).lower().replace("-", "")
+        return sum(word in name for word in wanted)
+
+    best = max(items, key=score) if items else None
+    return best if best is not None and score(best) else None     # nothing that matches: let the user pick
+
+
+def fetch(url: str, get, **options):
+    """GET, following redirects by hand so that every step stays https."""
+    for _ in range(6):
+        answer = get(url, allow_redirects=False, **options)
+        if answer.status_code not in (301, 302, 303, 307, 308):
+            return answer
+        url = urllib.parse.urljoin(url, answer.headers.get("Location", ""))
+        answer.close()
+        if url.startswith("http://"):
+            url = "https://" + url[len("http://"):]
+        if not url.startswith("https://"):
+            break
+    raise ZimError("The download was sent to an address I will not use, so I stopped.")
+
+
 def size_text(size: int) -> str:
     if size <= 0:
         return "size unknown"
@@ -115,15 +164,13 @@ def download(item: dict, progress=None, stopped=lambda: False, folder=None, get=
     if item["size"] and shutil.disk_usage(folder).free < item["size"] + 500_000_000:
         raise ZimError("Not enough free disk space for this archive (%s)." % size_text(item["size"]))
     try:
-        answer = get(item["url"] + ".sha256", timeout=30, allow_redirects=False)
+        answer = fetch(item["url"] + ".sha256", get, timeout=30)
         found = re.match(r"\s*([0-9a-fA-F]{64})\b", answer.text) if answer.status_code == 200 else None
         if not found:
             raise ZimError("Kiwix gave no checksum for this archive, so I did not download it.")
         digest, done, shown = hashlib.sha256(), 0, -1
-        with get(item["url"], stream=True, timeout=(10, 60)) as response:
+        with fetch(item["url"], get, stream=True, timeout=(10, 60)) as response:
             response.raise_for_status()
-            if any(not str(step.url).startswith("https://") for step in [*response.history, response]):
-                raise ZimError("The download was sent to an address that is not secure, so I stopped.")
             with open(part, "wb") as handle:
                 for block in response.iter_content(1 << 20):
                     if stopped():
@@ -136,8 +183,14 @@ def download(item: dict, progress=None, stopped=lambda: False, folder=None, get=
                         progress("Downloading %s: %d%%" % (item["name"], min(shown, 100)))
         if digest.hexdigest() != found.group(1).lower():
             raise ZimError("The downloaded file does not match Kiwix's checksum, so I removed it.")
-        part.replace(target)
-        return target
+        for attempt in range(10):
+            try:
+                part.replace(target)
+                return target
+            except PermissionError:          # a virus scanner can hold a new file for a moment
+                if attempt == 9:
+                    raise
+                time.sleep(1)
     except (requests.RequestException, OSError) as error:
         raise ZimError("The download did not finish (%s)." % type(error).__name__)
     finally:

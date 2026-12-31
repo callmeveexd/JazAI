@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 import requests
 from app.core import platform_support as plat
+from app.core import zim_library
 
 APP_DATA = plat.local_dir()
 DB = APP_DATA / "data" / "knowledge" / "knowledge.sqlite3"
@@ -118,11 +119,16 @@ class KnowledgeLibrary:
           f"License: {x['license'] or 'Not recorded'}\nVerification: {x['verification_status']}\n"
           f"Passage: {x['content'][:1600]}" for x in rows)
     def search_kiwix_catalog(self, query, limit=15):
-        r = requests.get(CATALOG, params={"q":query,"start":0,"count":max(1,min(limit,50))},
+        words,language=zim_library.split_language(query)
+        params={"q":words,"start":0,"count":max(1,min(limit,50))}
+        if language: params["lang"]=language
+        r = requests.get(CATALOG, params=params,
           headers={"User-Agent":"JazAI-KnowledgeLibrary/0.1","Accept":"application/atom+xml"},
           timeout=(5,20))
         r.raise_for_status()
         root = ET.fromstring(r.content)
+        if not root.findall(f"{ATOM}entry") and "-" in words:       # "ifix-it" is listed as "iFixit"
+            return self.search_kiwix_catalog(query.replace("-",""), limit)
         out=[]
         for e in root.findall(f"{ATOM}entry"):
             links=[x.attrib.get("href","") for x in e.findall(f"{ATOM}link") if x.attrib.get("href")]

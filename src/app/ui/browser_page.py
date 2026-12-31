@@ -42,6 +42,11 @@ class DownloadRow(QWidget):
             self.choice.addItem("%s - %s (%s)" % (item["title"], item["name"], zim_library.size_text(item["size"])), item)
         self.setVisible(bool(items))
 
+    def select(self, item):
+        for row in range(self.choice.count()):
+            if self.choice.itemData(row)["name"] == item["name"]:
+                self.choice.setCurrentIndex(row)
+
     def running(self, on):
         self.button.setEnabled(not on)
         self.cancel.setVisible(on)
