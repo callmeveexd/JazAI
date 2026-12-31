@@ -32,4 +32,7 @@ After that it checks the vault again every 30 minutes while JazAI is open, and y
 
 - If your vault is in OneDrive or another cloud folder, files that are not downloaded yet are fetched when they are read. Keep the folder available offline for the first sync.
 - Very large vaults take a while on the first read. Later syncs are quick.
-- Writing notes back (summaries, notes you ask JazAI to save) into one folder you choose is planned, not built yet.
+
+## Save notes
+
+Say or type **make a note: order more flux**, **note down ...**, or **save that to Obsidian** (the last answer). JazAI asks once, then saves a new file in the `JazAI` folder of your vault; **Notes Folder** on the Knowledge Library page picks another. It only creates new files: it never edits, renames or deletes anything in your vault. Each file starts with a header naming JazAI, and JazAI does not read those files back as your notes. A paired companion device can ask for a note too.

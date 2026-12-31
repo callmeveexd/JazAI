@@ -252,6 +252,8 @@ def import_vault(library, vault, exclude=DEFAULT_EXCLUDE, seen=None, progress=No
             raw = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue                                   # unreadable right now; try again next time
+        if raw.lstrip("\ufeff").startswith("---\ncreated_by: JazAI\n"):
+            continue                                   # JazAI's own note, not yours
         _delete_note(library, source_id, relative)
         title = Path(relative).stem
         for index, (passage_title, text) in enumerate(chunk_note(raw, title)):

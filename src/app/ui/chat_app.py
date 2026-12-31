@@ -48,6 +48,7 @@ from app.core import reminders
 from app.core import teardown
 from app.core import agenda
 from app.core import obsidian
+from app.core import obsidian_write
 from datetime import datetime
 from app.ui.brain_view import BrainPage
 from app.ui.hud import HudHeader
@@ -791,7 +792,9 @@ class JazAIWindow(QMainWindow):
         skip.clicked.connect(self.obsidian_skip_folders)
         forget = QPushButton("Remove Vault Notes")
         forget.clicked.connect(self.obsidian_forget)
-        for widget in (choose, resync, skip, forget):
+        notes = QPushButton("Notes Folder")
+        notes.clicked.connect(lambda: self.obsidian_notes_folder())
+        for widget in (choose, resync, skip, notes, forget):
             row.addWidget(widget)
         self.obsidian_status = QLabel("")
         self.obsidian_status.setWordWrap(True)
@@ -802,7 +805,7 @@ class JazAIWindow(QMainWindow):
     def obsidian_refresh_status(self, note=""):
         settings = obsidian.load_settings()
         if settings["vault"]:
-            text = "Obsidian vault: %s\nSkipping folders: %s\nRead only: JazAI never changes your notes. Imported notes are unverified." % (
+            text = "Obsidian vault: %s\nSkipping folders: %s\nRead only: JazAI never changes your notes. Ones you ask it to save are new files in its own folder. Imported notes are unverified." % (
                 settings["vault"], ", ".join(settings["exclude"]) or "none")
             if settings["last_sync"]:
                 text += "\nLast synced " + datetime.fromtimestamp(settings["last_sync"]).strftime("%Y-%m-%d %H:%M")
@@ -1162,6 +1165,7 @@ class JazAIWindow(QMainWindow):
 
     def show_answer(self, answer):
         self.remove_thinking_message()
+        self.last_answer = answer
 
         safe = (
             answer.replace("&", "&amp;")
@@ -1444,6 +1448,8 @@ class JazAIWindow(QMainWindow):
     def say(self, who, color, text):
         safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
         self.chat_display.append("<b style='color:%s'>%s:</b> %s" % (color, who, safe))
+        if who == "JazAI":
+            self.last_answer = text
 
     def command_for(self, future, message):
         """try_command for a message from this computer (future is None) or from a device. While a permission question is
@@ -1457,7 +1463,63 @@ class JazAIWindow(QMainWindow):
         finally:
             self.companion_asking, self.silent_next_reply = before
 
+    def obsidian_notes_folder(self):
+        text, ok = QInputDialog.getText(
+            self, "Notes folder",
+            "The one folder in your vault where JazAI saves notes you ask for. It only adds new files there.",
+            text=obsidian_write.load_folder())
+        if not ok:
+            return
+        try:
+            folder = obsidian_write.save_folder(text)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Notes folder", str(error))
+            return
+        self.obsidian_refresh_status("Notes you ask JazAI to save go into " + folder + ".")
+
+    def handle_note(self, message, request):
+        """"Make a note: ..." or "save that to Obsidian". Asks the first time for each vault and folder."""
+        self.say("You", "#79b8ff", message)
+        kind, text = request
+        text = text if kind == "text" else getattr(self, "last_answer", "")
+        vault, folder = obsidian.load_settings()["vault"], obsidian_write.load_folder()
+        key = "obsidian:write:%s/%s" % (vault, folder)
+        allowed, outcome = True, "ran"
+        if vault and text and key not in commands.load_approved():
+            answer = QMessageBox.question(
+                self, "Allow this action?",
+                "JazAI wants to save notes into the folder \"" + folder + "\" of your vault:\n" + vault + "\n\n"
+                "It only creates new files there. If you choose Yes, it will not ask again for this folder.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer == QMessageBox.Yes:
+                approved = commands.load_approved()
+                approved.add(key)
+                self.save_approvals(approved)
+            else:
+                allowed = False
+        if not allowed:
+            reply, outcome = "Okay, I will not save it.", "declined"
+        elif not text:
+            reply, outcome = "There is no answer to save yet.", "nothing to save"
+        else:
+            try:
+                path = obsidian_write.save_note(text)
+                reply = "Saved to " + folder + "/" + path.name + "."
+            except (OSError, ValueError) as error:
+                reply = "I could not save the note: " + str(error)
+                outcome = "failed: " + str(error)
+        commands.log({"action": "obsidian:write", "text": message, "outcome": outcome})
+        keep = getattr(self, "last_answer", "")      # "Saved to..." is not what "save that" means next time
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        self.last_answer = keep
+        self.speak_reply(reply)
+        return True
+
     def try_command(self, message):
+        note = obsidian_write.parse(message, self.engine.persona_settings["name"])
+        if note is not None:
+            return self.handle_note(message, note)
         reminder = reminders.parse(message, datetime.now(), self.engine.persona_settings["name"])
         if reminder is not None:
             return self.handle_reminder(message, reminder)
