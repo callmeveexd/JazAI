@@ -9,7 +9,7 @@ Rules this program follows:
   * Uninstall keeps your data unless you explicitly ask to delete it.
 
 Usage:  py jazai_setup.py [menu|install|repair|update|diagnostics|backup|restore|uninstall]
-Options: --yes  --dry-run  --offline-dir DIR  --with-node  --remove-data  --file BACKUP.zip
+Options: --yes  --dry-run  --offline-dir DIR  --with-node  --remove-data  --file BACKUP.zip  --accept-terms
 """
 import argparse
 import base64
@@ -61,7 +61,7 @@ class Paths:
 
 
 class Context:
-    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False, no_voice=False, model=None):
+    def __init__(self, yes=False, dry_run=False, offline_dir=None, with_node=False, remove_data=False, no_voice=False, model=None, accept_terms=False):
         self.paths = Paths()
         self.yes = yes
         self.dry_run = dry_run
@@ -69,6 +69,7 @@ class Context:
         self.with_node = with_node
         self.remove_data = remove_data
         self.no_voice = no_voice
+        self.accept_terms = accept_terms
         if model is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
             raise SetupError("That is not a valid model name: %s" % model)
         self.model = model
@@ -93,10 +94,22 @@ class Context:
         if self.yes:
             self.log("%s -> yes (--yes)" % question)
             return True
-        answer = input("%s [%s] " % (question, "Y/n" if default else "y/N")).strip().lower()
+        try:
+            answer = input("%s [%s] " % (question, "Y/n" if default else "y/N")).strip().lower()
+        except EOFError:   # nobody is there to answer: never assume yes
+            return False
         if not answer:
             return default
         return answer in ("y", "yes")
+
+    def ask_terms(self, text):
+        """Show the terms of use; True only when the user types AGREE."""
+        print(text, flush=True)
+        try:
+            answer = input("Type AGREE to accept these terms, or press Enter to cancel: ")
+        except EOFError:
+            return False
+        return answer.strip().upper() == "AGREE"
 
 
 def load_lock(path=None):
@@ -889,7 +902,54 @@ def step_verify(ctx):
     ctx.log("  All checks passed.")
 
 
+TERMS_FILE = HERE / "TERMS.txt"
+
+
+def terms_text() -> str:
+    try:
+        return TERMS_FILE.read_text(encoding="utf-8-sig")
+    except OSError:
+        raise SetupError("TERMS.txt is missing from this setup, so it cannot continue.")
+
+
+def terms_version(text: str) -> int:
+    found = re.search(r"^Terms version:\s*(\d+)", text, re.M)
+    return int(found.group(1)) if found else 0
+
+
+def terms_record(ctx) -> Path:
+    return ctx.paths.data / "config" / "terms-accepted.json"
+
+
+def terms_accepted(ctx, text: str) -> bool:
+    try:
+        data = json.loads(terms_record(ctx).read_text(encoding="utf-8-sig"))
+        return int(data.get("terms_version", 0)) >= terms_version(text) > 0
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def ensure_terms(ctx):
+    """Install and update need a yes to the terms of use. --yes does not count; --accept-terms does."""
+    if ctx.dry_run:
+        ctx.log("[dry run] you would be asked to read and agree to the terms of use (setup/TERMS.txt)")
+        return
+    text = terms_text()
+    if terms_accepted(ctx, text):
+        return
+    if ctx.accept_terms:
+        ctx.log("Terms of use accepted with --accept-terms (setup/TERMS.txt).")
+    elif not ctx.ask_terms(text):
+        raise SetupError("You need to agree to the terms of use to install or update JazAI. Nothing was changed.")
+    record = terms_record(ctx)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"terms_version": terms_version(text), "accepted": datetime.now().isoformat(timespec="seconds"),
+                                  "accepted_with": "setup --accept-terms" if ctx.accept_terms else "setup"}, indent=2) + "\n",
+                      encoding="utf-8")
+
+
 def install(ctx):
+    ensure_terms(ctx)
     for step in (step_system, step_ollama, step_app, step_venv, step_model, step_node, step_voice, step_shortcut, step_verify):
         step(ctx)
     if ctx.dry_run:
@@ -1067,11 +1127,12 @@ def main(argv=None):
     parser.add_argument("--offline-dir")
     parser.add_argument("--with-node", action="store_true")
     parser.add_argument("--no-voice", action="store_true")
+    parser.add_argument("--accept-terms", action="store_true", help="agree to the terms of use (setup/TERMS.txt) without being asked")
     parser.add_argument("--model", help="AI model to use instead of the default (for example qwen3.5:4b)")
     parser.add_argument("--remove-data", action="store_true")
     parser.add_argument("--file")
     args = parser.parse_args(argv)
-    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data, args.no_voice, args.model)
+    ctx = Context(args.yes, args.dry_run, args.offline_dir, args.with_node, args.remove_data, args.no_voice, args.model, accept_terms=args.accept_terms)
     try:
         if args.action == "menu":
             menu(ctx)
@@ -1082,6 +1143,16 @@ def main(argv=None):
     except PROBLEMS as error:
         ctx.log("\nProblem: %s" % error)
         return 1
+    except KeyboardInterrupt:
+        ctx.log("\nCancelled. Run setup again to continue; Repair can fix anything left half-done.")
+        return 130
+    except Exception as error:   # never leave a raw traceback on screen
+        ctx.log("\nUnexpected problem: %s: %s" % (type(error).__name__, error))
+        ctx.log("Run Diagnostics, or open an issue at https://github.com/callmeveexd/JazAI/issues and attach the log below.")
+        return 1
+    finally:
+        if getattr(ctx, "_log_file", None):
+            print("Setup log: %s" % ctx._log_file)
     return 0
 
 

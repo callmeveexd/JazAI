@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))
 import jazai_setup as js  # noqa: E402
 from PySide6.QtCore import QObject, QThread, Signal, Slot  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -23,6 +23,7 @@ class Bridge(QObject):
     message = Signal(str)
     question = Signal(str, bool)
     finished = Signal(bool)
+    terms = Signal(str)
 
 
 class GuiContext(js.Context):
@@ -44,6 +45,12 @@ class GuiContext(js.Context):
     def ask(self, question, default=True):
         self._event.clear()
         self.bridge.question.emit(question, default)
+        self._event.wait()
+        return self._answer
+
+    def ask_terms(self, text):
+        self._event.clear()
+        self.bridge.terms.emit(text)
         self._event.wait()
         return self._answer
 
@@ -88,6 +95,7 @@ class SetupWindow(QMainWindow):
         self.worker = None
         self.bridge.message.connect(self.add_text)
         self.bridge.question.connect(self.on_question)
+        self.bridge.terms.connect(self.on_terms)
         self.bridge.finished.connect(self.on_finished)
 
         root = QWidget()
@@ -114,6 +122,25 @@ class SetupWindow(QMainWindow):
     def on_question(self, question, default):
         answer = QMessageBox.question(self, "JazAI Setup", question)
         self.context.answer(answer == QMessageBox.StandardButton.Yes)
+
+    @Slot(str)
+    def on_terms(self, text):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("JazAI Terms of Use")
+        dialog.resize(640, 520)
+        layout = QVBoxLayout(dialog)
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(text)
+        layout.addWidget(view)
+        layout.addWidget(QLabel("Choose I agree to accept these terms. Nothing is installed or changed if you decline."))
+        buttons = QDialogButtonBox()
+        buttons.addButton("I agree", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("Decline", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        self.context.answer(dialog.exec() == QDialog.DialogCode.Accepted)
 
     @Slot(bool)
     def on_finished(self, ok):

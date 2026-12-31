@@ -1,6 +1,6 @@
 # JazAI
 
-A private AI assistant that runs entirely on your own Windows PC (Linux and macOS are planned). It chats with a local model, remembers things only when you allow it, can listen and speak, and keeps a 3D map of what it remembers.
+A private AI assistant that runs entirely on your own computer (Windows first; early Linux and macOS versions are included, see below). It chats with a local model, remembers things only when you allow it, can listen and speak, and keeps a 3D map of what it remembers.
 
 > **Status:** early public release (version 0.1.x), tested mostly on one computer. Everything under **What it does** works today. Everything under **Planned** is not built yet.
 
@@ -12,6 +12,8 @@ Download `JazAI-Setup-X.Y.Z.exe` from the [Releases page](https://github.com/cal
 - The installer is not code-signed yet, so Windows SmartScreen may warn the first time (**More info > Run anyway**). Compare its SHA-256 with the `.sha256` file next to it on the release page.
 - Python, Ollama and JazAI itself are checked against a pinned checksum. See [setup/README.md](setup/README.md) for Repair, Update, Backup, Restore, Diagnostics and Uninstall.
 - JazAI updates itself: it tells you when a new release exists and installs it when you click **Update now**. See [docs/updates.md](docs/updates.md).
+- **Linux and macOS (early):** unzip a release and run `bash setup/install-linux.sh` or `bash setup/install-macos.sh`. See [docs/linux.md](docs/linux.md) and [docs/macos.md](docs/macos.md). They are less tested than Windows: the Linux one has only been tried in a clean test environment, and the macOS one has never been run on a Mac.
+- By installing or updating JazAI you agree to the [Terms of Use](setup/TERMS.txt): no malicious use, you are responsible for your own computer and actions, and disputes go to a third-party arbitrator. The installers show them and ask you to type AGREE first.
 
 <details>
 <summary>Run from source instead</summary>
@@ -87,7 +89,7 @@ Free code signing for the Windows installer is provided by [SignPath.io](https:/
 None of these is finished.
 
 - [ ] **Test the companion firmware on real hardware** (both boards).
-- [ ] **Linux and macOS versions.** JazAI runs on Windows only today (the installer, the paths it uses and the safe-command list are Windows-specific). Porting them is planned but not started, and there is no date.
+- [ ] **Finish Linux and macOS.** Early versions are included (an install script for each, the right folders and commands for each system, and automated tests on Windows, Linux and macOS). Still open: trying them on real desktops, speech (voice) setup, a bundled Ollama, and a signed macOS app.
 - [ ] **Code-signed installer**, so Windows SmartScreen stops warning. Free signing has been applied for (see Code signing policy).
 
 ## For developers

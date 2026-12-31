@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import requests
+from app.core import platform_support as plat
 
 PORT = 3910
 BASE = "http://127.0.0.1:%d" % PORT
@@ -60,7 +61,7 @@ class VoiceError(Exception):
 
 
 def local_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI"
 
 
@@ -73,7 +74,7 @@ def settings_file() -> Path:
 
 
 def voice_python() -> Path:
-    return local_dir() / "voice" / "venv" / "Scripts" / "pythonw.exe"
+    return plat.venv_python(local_dir() / "voice" / "venv", gui=True)
 
 
 def helper_script() -> Path:
@@ -192,7 +193,7 @@ def _start_helper(register, wait) -> bool:
         return True
     if not installed():
         return False
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    flags = plat.no_window_flags()
     try:
         process = subprocess.Popen([str(voice_python()), str(helper_script()), "--parent", str(os.getpid()),
                                     "--voice", load_settings()["voice"]], creationflags=flags, cwd=str(local_dir()))

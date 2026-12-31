@@ -14,6 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QMenu, QPushButton, QTextEdit, QVBoxLayout, QWidget, QLabel
+from app.core import platform_support as plat
 
 STATES = ("ready", "listening", "thinking", "speaking", "offline")
 COLORS = {"ready": "#42a5f5", "listening": "#ff9f43", "thinking": "#c792ea", "speaking": "#6fdc8c", "offline": "#5a6275"}
@@ -23,7 +24,7 @@ DEFAULTS = {"x": None, "y": None, "size": 160, "on_top": True, "open": False, "h
 
 # ---- settings
 def settings_file():
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI" / "config" / "sprite.json"
 
 

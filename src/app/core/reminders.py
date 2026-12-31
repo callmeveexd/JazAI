@@ -8,7 +8,6 @@ missed the next time it starts. Nothing here talks to the internet or to any cal
 from __future__ import annotations
 
 import json
-import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from app.core import safe_files
+from app.core import platform_support as plat
 
 MAX_TEXT = 200
 MAX_PENDING = 100
@@ -53,7 +53,7 @@ RE_DATE_B = re.compile(r"\b(?:on\s+)?(" + _MONTH + r")\s+(\d{1,2})(?:st|nd|rd|th
 
 # ------------------------------------------------------------ storage
 def reminders_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI" / "config" / "reminders.json"
 
 

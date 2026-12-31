@@ -26,23 +26,17 @@ from datetime import datetime
 from pathlib import Path
 
 from app.core import safe_files
+from app.core import platform_support as plat
 
 MAX_TIMER_SECONDS = 24 * 3600
 
-DEFAULT_TARGETS = {
-    "apps": {"notepad": "notepad.exe", "calculator": "calc.exe", "paint": "mspaint.exe",
-             "file explorer": "explorer.exe"},
-    "folders": {"jazai": "%LOCALAPPDATA%\\JazAI", "downloads": "%USERPROFILE%\\Downloads",
-                "documents": "%USERPROFILE%\\Documents"},
-    "sites": {},
-}
+DEFAULT_TARGETS = plat.default_targets()
 
-VK = {"volume_mute": 0xAD, "volume_down": 0xAE, "volume_up": 0xAF,
-      "next": 0xB0, "previous": 0xB1, "play_pause": 0xB3}
+VK = plat.WIN_KEYS
 
 
 def local_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI"
 
 
@@ -213,17 +207,23 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
 
 # ------------------------------------------------------------ running
 class WindowsRunner:
+    """Starts programs and opens folders. Despite the name it also serves Linux and macOS (see platform_support)."""
+
     def start_app(self, path: str):
-        exe = shutil.which(path) or (path if os.path.isfile(path) else None)
-        if not exe:
+        if plat.system() == "windows":
+            exe = shutil.which(path) or (path if os.path.isfile(path) else None)
+            command = [exe] if exe else None
+        else:
+            command = plat.start_app_command(path)
+        if not command:
             raise OSError("I could not find " + path)
-        subprocess.Popen([exe])
+        subprocess.Popen(command, **({} if plat.system() == "windows" else plat.detached_kwargs()))
 
     def open_folder(self, path: str):
         path = os.path.expandvars(path)
         if not os.path.isdir(path):
             raise OSError("That folder does not exist: " + path)
-        os.startfile(path)  # type: ignore[attr-defined]
+        plat.open_path(path)
 
     def open_url(self, url: str):
         import webbrowser
@@ -232,6 +232,11 @@ class WindowsRunner:
         webbrowser.open(url)
 
     def press(self, key: str, times: int):
+        if plat.system() != "windows":
+            command = plat.key_command(key)
+            for _ in range(times):
+                subprocess.run(command, capture_output=True, timeout=10)
+            return
         import ctypes
         code = VK[key]
         for _ in range(times):

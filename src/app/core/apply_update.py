@@ -87,6 +87,8 @@ def rename_with_retry(source: Path, target: Path, seconds: float = 40, sleep=tim
 
 def install_packages(root: Path):
     python = root / "venv" / "Scripts" / "python.exe"
+    if os.name != "nt" and not python.is_file():          # Linux and macOS keep it in bin
+        python = root / "venv" / "bin" / "python"
     requirements = root / "app" / "requirements.txt"
     if not python.is_file() or not requirements.is_file():
         return False
@@ -101,10 +103,13 @@ def install_packages(root: Path):
 
 def relaunch(root: Path):
     pythonw = root / "venv" / "Scripts" / "pythonw.exe"
+    if os.name != "nt" and not pythonw.is_file():
+        pythonw = root / "venv" / "bin" / "python"
     script = root / "app" / "src" / "app" / "ui" / "chat_app.py"
     if pythonw.is_file() and script.is_file():
         # Not inside app: every program JazAI starts inherits this folder, and Windows cannot rename a folder that is in use.
-        subprocess.Popen([str(pythonw), str(script)], cwd=str(root))
+        subprocess.Popen([str(pythonw), str(script)], cwd=str(root),
+                         **({} if os.name == "nt" else {"start_new_session": True}))
 
 
 def discard(folder: Path) -> bool:

@@ -18,6 +18,7 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from app.core import platform_support as plat
 
 GIB = 1024 ** 3
 
@@ -53,7 +54,7 @@ DEFAULT_CATALOG = [
 
 
 def catalog_override_path() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI" / "config" / "model_catalog.json"
 
 
@@ -111,6 +112,9 @@ def _ram_gb():
         status.dwLength = ctypes.sizeof(status)
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
         return status.ullTotalPhys / GIB, status.ullAvailPhys / GIB
+    if plat.system() == "macos":
+        total = plat.total_ram_bytes_macos()
+        return (total / GIB, None) if total else (0.0, None)
     try:
         values = {}
         for line in Path("/proc/meminfo").read_text().splitlines():
@@ -130,7 +134,7 @@ def _cpu_name():
                 return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
         except OSError:
             pass
-    return platform.processor() or platform.machine()
+    return plat.cpu_name() or platform.processor() or platform.machine()
 
 
 def _models_dir() -> Path:

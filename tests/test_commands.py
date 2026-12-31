@@ -58,7 +58,7 @@ class T(unittest.TestCase):
         c.execute(c.parse("volume up"), f); c.execute(c.parse("pause"), f)
         self.assertEqual(f.calls, [("key", "volume_up", 5), ("key", "play_pause", 1)])
         c.execute(c.parse("open notepad", self.targets), f)
-        self.assertEqual(f.calls[-1], ("app", "notepad.exe"))
+        self.assertEqual(f.calls[-1], ("app", c.DEFAULT_TARGETS["apps"]["notepad"]))
 
     def test_user_targets_validated(self):
         c.targets_file().parent.mkdir(parents=True)

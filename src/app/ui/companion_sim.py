@@ -30,7 +30,16 @@ MIC_RATE = 16000
 
 
 def state_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = os.environ.get("LOCALAPPDATA")
+    if not base:
+        home = Path.home()
+        if sys.platform.startswith("win"):
+            base = str(home / "AppData" / "Local")
+        elif sys.platform == "darwin":
+            base = str(home / "Library" / "Application Support")
+        else:
+            xdg = os.environ.get("XDG_DATA_HOME", "")
+            base = xdg if xdg and os.path.isabs(xdg) else str(home / ".local" / "share")
     return Path(base) / "JazAI" / "config" / "companion-sim.json"
 
 

@@ -2,7 +2,7 @@ import hashlib, io, os, sys, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from app.core import updater as u, apply_update as a
+from app.core import updater as u, apply_update as a, platform_support as plat
 
 
 def release_json(tag="v0.2.0", host=u.ASSET_PREFIX + "v0.2.0/", extra=None):
@@ -92,8 +92,9 @@ class Stage(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory(); self.install = Path(self.t.name)
         (self.install / "app" / "src").mkdir(parents=True)
-        (self.install / "venv" / "Scripts").mkdir(parents=True)
-        (self.install / "venv" / "Scripts" / "pythonw.exe").write_bytes(b"")
+        _python = plat.venv_python(self.install / "venv", gui=True)
+        _python.parent.mkdir(parents=True)
+        _python.write_bytes(b"")
         self.root = self.install / "app"
         self.rel = u.release_from_json(release_json(), "0.1.0")
     def tearDown(self): self.t.cleanup()
@@ -125,6 +126,7 @@ class Stage(unittest.TestCase):
 
 class SetupCopy(unittest.TestCase):
     """The updater of 0.1.11 and older leaves the old JazAI Setup in the Start menu; the new JazAI replaces it when it starts."""
+    @mock.patch.object(plat, "system", lambda: "windows")
     def test_the_installed_copy_is_brought_up_to_date(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -235,6 +237,7 @@ class Swap(unittest.TestCase):
         self.assertEqual(a.apply(self.r, "apply", lambda r: True, lambda r: None), "done")
         self.assertEqual((self.r / "setup" / "jazai_setup.py").read_text(), "new")
 
+    @mock.patch.object(plat, "system", lambda: "windows")
     def test_a_blocked_update_is_told_to_the_reopened_jazai_once(self):
         local = self.r / "local"
         for f in ("venv/Scripts/pythonw.exe", "app/src/app/ui/chat_app.py"):

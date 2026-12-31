@@ -539,5 +539,109 @@ class LockTests(unittest.TestCase):
         self.assertIn(lock["app"]["version"], lock["app"]["url"])
 
 
+class TermsTests(Base):
+    def terms_ctx(self, **kw):
+        return make_ctx(self.tmp, **kw)
+
+    def test_the_shipped_terms_have_a_version_and_the_key_promises(self):
+        text = js.terms_text()
+        self.assertGreaterEqual(js.terms_version(text), 1)
+        for needle in ("NO MALICIOUS USE", "fork", "not responsible", "arbitration", "fully responsible"):
+            self.assertIn(needle, text)
+        self.assertLessEqual(max(len(line) for line in text.splitlines()), 78)
+
+    def test_declining_stops_before_anything_changes(self):
+        ctx = self.terms_ctx()
+        ctx.ask_terms = lambda text: False
+        with self.assertRaises(js.SetupError):
+            js.ensure_terms(ctx)
+        self.assertFalse(js.terms_record(ctx).exists())
+
+    def test_yes_alone_does_not_accept_the_terms(self):
+        ctx = self.terms_ctx(yes=True)
+        asked = []
+        ctx.ask_terms = lambda text: asked.append(text) or False
+        with self.assertRaises(js.SetupError):
+            js.ensure_terms(ctx)
+        self.assertEqual(len(asked), 1)
+
+    def test_agreeing_is_recorded_and_not_asked_again(self):
+        ctx = self.terms_ctx()
+        ctx.ask_terms = lambda text: True
+        js.ensure_terms(ctx)
+        data = js.json.loads(js.terms_record(ctx).read_text(encoding="utf-8"))
+        self.assertEqual(data["terms_version"], js.terms_version(js.terms_text()))
+        self.assertEqual(set(data), {"terms_version", "accepted", "accepted_with"})   # nothing personal is stored
+        ctx.ask_terms = lambda text: self.fail("asked twice")
+        js.ensure_terms(ctx)
+
+    def test_accept_terms_flag_records_without_asking(self):
+        ctx = self.terms_ctx(accept_terms=True)
+        ctx.ask_terms = lambda text: self.fail("should not ask")
+        js.ensure_terms(ctx)
+        self.assertTrue(js.terms_record(ctx).is_file())
+
+    def test_an_older_agreement_asks_again(self):
+        ctx = self.terms_ctx()
+        record = js.terms_record(ctx)
+        record.parent.mkdir(parents=True)
+        record.write_text(js.json.dumps({"terms_version": 0}))
+        ctx.ask_terms = lambda text: True
+        js.ensure_terms(ctx)
+        self.assertGreaterEqual(js.json.loads(record.read_text())["terms_version"], 1)
+
+    def test_a_damaged_record_asks_again(self):
+        ctx = self.terms_ctx()
+        record = js.terms_record(ctx)
+        record.parent.mkdir(parents=True)
+        record.write_text("{not json")
+        asked = []
+        ctx.ask_terms = lambda text: asked.append(1) or True
+        js.ensure_terms(ctx)
+        self.assertEqual(asked, [1])
+
+    def test_nobody_at_the_keyboard_never_means_yes(self):
+        ctx = self.terms_ctx(yes=False)
+        with mock.patch("builtins.input", side_effect=EOFError):
+            self.assertFalse(ctx.ask("Download something big?"))
+            self.assertFalse(ctx.ask_terms("terms"))
+
+    def test_dry_run_changes_nothing(self):
+        ctx = self.terms_ctx(dry_run=True)
+        ctx.ask_terms = lambda text: self.fail("dry run must not ask")
+        js.ensure_terms(ctx)
+        self.assertFalse(js.terms_record(ctx).exists())
+
+    def test_install_asks_first(self):
+        ctx = self.terms_ctx()
+        ctx.ask_terms = lambda text: False
+        with mock.patch.object(js, "step_system") as first:
+            with self.assertRaises(js.SetupError):
+                js.install(ctx)
+        first.assert_not_called()
+
+    def test_the_launcher_and_the_stub_know_about_the_terms(self):
+        here = Path(__file__).resolve().parent
+        script = (here / "JazAI-Setup.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("[switch]$AcceptTerms", script)
+        self.assertLess(script.index("TERMS.txt"), script.index("$python = Find-Python\nif"))   # before Python is installed
+        import installer_stub as stub
+        self.assertIn("TERMS.txt", stub.FILES)
+        self.assertEqual(stub.FLAGS["--accept-terms"], "-AcceptTerms")
+        build = (here.parent / "tools" / "build_installer.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("TERMS.txt", build)
+
+
+class DownloadFailureTests(Base):
+    def test_a_dropped_connection_is_a_clear_setup_error(self):
+        ctx = make_ctx(self.tmp)
+        entry = {"file": "thing-%d.bin" % os.getpid(), "url": "https://example.invalid/thing.bin", "sha256": "0" * 64}
+        with mock.patch.object(js.urllib.request, "urlopen", side_effect=OSError("connection reset")):
+            with self.assertRaises(js.SetupError) as caught:
+                js.fetch(ctx, entry)
+        self.assertIn("internet connection", str(caught.exception))
+        self.assertFalse(list((Path(tempfile.gettempdir()) / "JazAI-Setup").glob(entry["file"] + "*")))
+
+
 if __name__ == "__main__":
     unittest.main()

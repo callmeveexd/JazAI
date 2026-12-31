@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core import apply_update
+from app.core import platform_support as plat
 
 REPO = "callmeveexd/JazAI"
 API_LATEST = "https://api.github.com/repos/%s/releases/latest" % REPO
@@ -55,7 +56,7 @@ def install_root(root: Path | None = None) -> Path:
 
 def installed_layout(root: Path | None = None) -> bool:
     root = root or app_root()
-    return root.name == "app" and (root.parent / "venv" / "Scripts" / "pythonw.exe").is_file()
+    return root.name == "app" and plat.venv_python(root.parent / "venv", gui=True).is_file()
 
 
 def parse_version(text):
@@ -72,7 +73,7 @@ def current_version(root: Path | None = None) -> str:
 
 
 def local_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI"
 
 
@@ -254,10 +255,9 @@ def launch_swap(mode: str = "apply", root: Path | None = None) -> None:
     """Start the helper that swaps folders once this program has exited. Call just before closing."""
     root = root or app_root()
     install = install_root(root)
-    python = install / "venv" / "Scripts" / "pythonw.exe"
+    python = plat.venv_python(install / "venv", gui=True)
     source = Path(__file__).with_name("apply_update.py")
     copy = Path(tempfile.mkdtemp(prefix="jazai-swap-")) / "apply_update.py"
     shutil.copy2(source, copy)
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     subprocess.Popen([str(python), str(copy), "--root", str(install), "--pid", str(os.getpid()), "--mode", mode],
-                     creationflags=flags, close_fds=True, cwd=str(install))
+                     close_fds=True, cwd=str(install), **plat.detached_kwargs())

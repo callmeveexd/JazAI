@@ -1,0 +1,65 @@
+JAZAI TERMS OF USE
+Terms version: 1
+Last updated: 2026-12-23
+
+By installing, updating or using JazAI you agree to these terms. If you do
+not agree, do not install or use JazAI. Nothing will be installed unless you
+agree.
+
+1. WHAT JAZAI IS
+JazAI is free, open-source software that runs on your own computer. Its code
+is licensed under the MIT License (see the LICENSE file). These terms sit
+alongside that license.
+
+2. NO MALICIOUS USE
+You agree not to use JazAI, or anything built from it, to harm people or
+computers. That includes malware, getting into other people's computers,
+accounts or data without permission, fraud, harassment, deceiving people,
+and breaking the law.
+
+3. DEVELOPERS
+If you are a developer and you change JazAI's code, please publish your
+changes publicly as a fork of the JazAI repository on GitHub
+(https://github.com/callmeveexd/JazAI) so that others can see what was
+changed. This is a request that goes with these terms. It is not a condition
+of the MIT License, which still says what you may do with the code.
+
+4. YOUR COMPUTER, YOUR RESPONSIBILITY
+JazAI can open programs and folders, change settings and run commands when
+you allow it. You use JazAI at your own risk. You are fully responsible for
+your actions, for what you allow JazAI to do, and for anything that happens
+to your computer, files, accounts or data. JazAI is provided "as is", with no
+warranty of any kind. The JazAI team is not responsible for your computer,
+your data, or what you do with JazAI. This applies to the fullest extent the
+law allows; nothing here takes away rights that the law says you cannot give
+up.
+
+5. AI ANSWERS CAN BE WRONG
+JazAI's answers come from an AI model running on your computer and may be
+wrong, out of date or unsafe. Do not rely on them for medical, legal,
+financial or safety decisions. Check anything that matters.
+
+6. OTHER SOFTWARE
+JazAI installs or uses other software, such as Python, Ollama, AI models and
+Hindsight. Each has its own license and terms. You are responsible for
+following them.
+
+7. YOUR DATA STAYS WITH YOU
+JazAI keeps its memory, settings and logs on your computer and does not send
+your chats, memories, voice or files to the JazAI team. It connects to the
+internet to download software and updates and to fetch things you ask for,
+such as a calendar link. See docs/privacy.md.
+
+8. DISPUTES
+If a dispute about JazAI or these terms cannot be settled by talking, it
+will be settled by binding arbitration with a neutral third-party arbitration
+provider, not in court. The arbitrator's decision is final and can be
+enforced in any court that has authority. Either side may still bring a
+small claim in small-claims court.
+
+9. CHANGES
+These terms may change. A new version is shown the next time you install or
+update JazAI. If you keep using JazAI after that, you accept the new version.
+
+10. QUESTIONS
+Open an issue at https://github.com/callmeveexd/JazAI/issues.

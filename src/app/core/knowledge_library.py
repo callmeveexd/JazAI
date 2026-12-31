@@ -1,7 +1,6 @@
 
 import contextlib
 import html
-import os
 import re
 import sqlite3
 import subprocess
@@ -11,8 +10,9 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import requests
+from app.core import platform_support as plat
 
-APP_DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "JazAI"
+APP_DATA = plat.local_dir()
 DB = APP_DATA / "data" / "knowledge" / "knowledge.sqlite3"
 CATALOG = "https://library.kiwix.org/catalog/v2/entries"
 ATOM = "{http://www.w3.org/2005/Atom}"

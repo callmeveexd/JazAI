@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 from app.core import companion_net, companion_ui, companion_discovery, safe_files
+from app.core import platform_support as plat
 
 PORT = 3920
 REMOTE_PORT = 3921                  # a second listener, only with "internet path" on: the Tailscale Funnel points here
@@ -54,7 +55,7 @@ THANKS = re.compile(r"\b(thanks|thank you|thank u|thx|cheers|nice work|well done
 
 # ---------------------------------------------------------------- settings
 def local_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI"
 
 

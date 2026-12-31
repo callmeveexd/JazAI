@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import socket
 from dataclasses import dataclass, field
@@ -21,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from app.core import safe_files
+from app.core import platform_support as plat
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_STEPS = 4000
@@ -35,7 +35,7 @@ BYDAY = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 
 # ------------------------------------------------------------ settings
 def settings_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI" / "config" / "calendar.json"
 
 

@@ -49,6 +49,7 @@ from app.core import teardown
 from app.core import web_lookup, web_research
 from app.ui import web_research_panel
 from app.core import agenda
+from app.core import platform_support as plat
 from app.core import home
 from app.core import home_actions
 from app.core import obsidian
@@ -59,12 +60,7 @@ from app.ui.hud import HudHeader
 from app.ui.sprite import SpriteWindow
 from app.ui import sprite as sprite_config
 
-APP_DATA_DIR = Path(
-    os.environ.get(
-        "LOCALAPPDATA",
-        str(Path.home() / "AppData" / "Local")
-    )
-) / "JazAI"
+APP_DATA_DIR = plat.local_dir()
 
 CONFIG_DIR = APP_DATA_DIR / "config"
 DATA_DIR = APP_DATA_DIR / "data"
@@ -84,11 +80,7 @@ def find_ollama():
     if discovered:
         return discovered
 
-    candidates = [
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
-        Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "Ollama" / "ollama.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "JazAI" / "ollama" / "ollama.exe",   # installed by JazAI Setup
-    ]
+    candidates = plat.ollama_candidates()
 
     for candidate in candidates:
         if candidate.is_file():
@@ -102,10 +94,7 @@ def find_hindsight():
     if discovered:
         return discovered
 
-    candidates = [
-        Path(sys.executable).parent / "Scripts" / "hindsight-api.exe",
-        Path(sys.prefix) / "Scripts" / "hindsight-api.exe",
-    ]
+    candidates = plat.hindsight_candidates()
 
     for candidate in candidates:
         if candidate.is_file():
@@ -202,7 +191,7 @@ def start_service(command, env=None, name=None):
             command,
             cwd=str(APP_DATA_DIR),          # not inside the app folder: Windows cannot rename a folder in use, so an update would fail
             env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW
+            **plat.service_kwargs()
         )
         if name:
             register_service(name, process)
@@ -216,7 +205,7 @@ def stop_embedded_postgres():
     """Stop JazAI's own memory database cleanly (only the one in JazAI's data folder)."""
     try:
         pid_files = list(HINDSIGHT_DATA_DIR.rglob("postmaster.pid"))
-        pg_ctl = next((Path.home() / ".pg0").rglob("pg_ctl.exe"), None)
+        pg_ctl = next((Path.home() / ".pg0").rglob(plat.exe_name("pg_ctl")), None)
         if not pid_files or pg_ctl is None:
             return
         for pid_file in pid_files:
@@ -224,7 +213,7 @@ def stop_embedded_postgres():
                 [str(pg_ctl), "stop", "-D", str(pid_file.parent), "-m", "fast", "-w", "-t", "20"],
                 capture_output=True,
                 timeout=40,
-                creationflags=subprocess.CREATE_NO_WINDOW
+                creationflags=plat.no_window_flags()
             )
     except Exception as error:
         print("Could not stop the memory database cleanly:", error)
@@ -240,21 +229,12 @@ def stop_started_services():
         if process is None or process.poll() is not None:
             continue
         try:
-            if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                    capture_output=True,
-                    timeout=20,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-            else:
-                process.terminate()
-            process.wait(timeout=20)
+            plat.terminate_tree(process, 20)
         except Exception as error:
             print("Could not stop", name + ":", error)
         if name == "hindsight":
             stopped_memory = True
-    if stopped_memory and os.name == "nt":
+    if stopped_memory:
         stop_embedded_postgres()
 
 
@@ -1003,8 +983,8 @@ class JazAIWindow(QMainWindow):
                 "Chat now uses " + result["model"] + ".\n\n"
                 "The memory service keeps using the previous model until it restarts. "
                 "To apply it there too, close JazAI and open it again. If the memory "
-                "service was started outside JazAI, end hindsight-api.exe in Task "
-                "Manager first."
+                "service was started outside JazAI, end the hindsight-api program "
+                "(Task Manager on Windows, Activity Monitor on macOS, the kill command on Linux) first."
             )
 
     def model_switch_failed(self, error):
@@ -1942,7 +1922,7 @@ class JazAIWindow(QMainWindow):
     def edit_command_list(self):
         try:
             path = commands.ensure_targets_file()
-            subprocess.Popen(["notepad.exe", str(path)])
+            plat.open_in_editor(path)
         except OSError as error:
             QMessageBox.warning(self, "Could not open the list", str(error))
 

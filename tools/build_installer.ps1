@@ -41,7 +41,7 @@ $name = "JazAI-Setup-$version"
   --distpath $dist --workpath (Join-Path $work "build") --specpath (Join-Path $work "spec") `
   --version-file $vinfo `
   --add-data "$setup\JazAI-Setup.ps1;." --add-data "$setup\jazai_setup.py;." `
-  --add-data "$setup\jazai_setup_gui.py;." --add-data "$setup\components.lock.json;." `
+  --add-data "$setup\jazai_setup_gui.py;." --add-data "$setup\components.lock.json;." --add-data "$setup\TERMS.txt;." `
   @extra `
   (Join-Path $setup "installer_stub.py")
 if ($LASTEXITCODE -ne 0) { Write-Host "The build failed." -ForegroundColor Red; exit 1 }

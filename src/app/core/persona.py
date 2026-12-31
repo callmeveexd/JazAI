@@ -7,11 +7,11 @@ and they never change what the assistant is allowed to do.
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 
 from app.core.model_settings import replace_file
+from app.core import platform_support as plat
 
 DEFAULT_NAME = "JazAI"
 
@@ -30,7 +30,7 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 '\\-]{0,23}$")
 
 
 def config_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI" / "config" / "persona.json"
 
 

@@ -8,12 +8,12 @@ model it already uses.
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
 
 import requests
+from app.core import platform_support as plat
 
 DEFAULT_MODEL = "qwen3.5:2b"
 OLLAMA_BASE = "http://127.0.0.1:11434"
@@ -21,7 +21,7 @@ _TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
 
 def config_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    base = str(plat.local_base())
     return Path(base) / "JazAI" / "config" / "model.json"
 
 
