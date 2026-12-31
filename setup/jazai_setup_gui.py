@@ -27,6 +27,8 @@ class Bridge(QObject):
 
 
 class GuiContext(js.Context):
+    capture_output = True           # no console: pip's and Ollama's messages go to the window
+
     def __init__(self, bridge, **kwargs):
         super().__init__(**kwargs)
         self.bridge = bridge
@@ -73,8 +75,8 @@ class Worker(QThread):
                 js.restore(self.context, self.file)
             else:
                 js.ACTIONS[self.action](self.context)
-        except js.SetupError as error:
-            self.context.log("\nProblem: %s" % error)
+        except js.PROBLEMS as error:
+            self.context.log("\nProblem: %s" % js.explain(error))
             ok = False
         except Exception as error:  # keep the window alive
             self.context.log("\nUnexpected error: %s" % error)

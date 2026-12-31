@@ -10,6 +10,10 @@ param(
   [string]$File = ""
 )
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"   # Windows PowerShell 5.1 downloads many times slower while it draws the bar
+$Action = $Action.ToLower()                # jazai_setup.py knows the actions in lower case only
+# A folder given with a trailing \ and a space in it would otherwise swallow the arguments that follow it.
+if ($OfflineDir.Length -gt 3) { $OfflineDir = $OfflineDir.TrimEnd('\') }
 $here = $PSScriptRoot
 $lock = Get-Content (Join-Path $here "components.lock.json") -Raw | ConvertFrom-Json
 
@@ -23,7 +27,8 @@ function Find-Python {
 
 # Terms of use come first: nothing is downloaded or installed until they are accepted. -Yes does not accept them; -AcceptTerms does.
 $termsAccepted = $false
-if ($Action -in @("install", "repair", "update") -and -not $DryRun) {
+# From the menu, Python is only installed for someone who is about to install, so the terms come before that too.
+if (($Action -in @("install", "repair", "update") -or ($Action -eq "menu" -and -not (Find-Python))) -and -not $DryRun) {
   $termsFile = Join-Path $here "TERMS.txt"
   if (-not (Test-Path $termsFile)) { Write-Host "TERMS.txt is missing from this setup, so it cannot continue." -ForegroundColor Red; exit 1 }
   $termsText = Get-Content $termsFile -Raw

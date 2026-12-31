@@ -478,6 +478,19 @@ file = "app-icon.png"
 "Import a picture first, or pick another choice." = "Import a picture first, or pick another choice."
 
 # ======================================================================
+# TERMS OF USE AFTER AN UPDATE
+# ======================================================================
+["Terms of Use"]
+"JazAI Terms of Use" = "JazAI Terms of Use"
+"I agree" = "I agree"
+"Decline" = "Decline"
+"These are the terms of the new version. JazAI is updated only if you agree. If you decline, you keep the version you have." = "These are the terms of the new version. JazAI is updated only if you agree. If you decline, you keep the version you have."
+"JazAI was updated. To use this version you need to agree to its terms of use. If you decline, JazAI closes. Your memory, settings and models are not touched." = "JazAI was updated. To use this version you need to agree to its terms of use. If you decline, JazAI closes. Your memory, settings and models are not touched."
+"JazAI was updated. To use this version you need to agree to its terms of use. If you decline, JazAI closes. Your memory, settings and models are not touched. You can also go back to the version you had before." = "JazAI was updated. To use this version you need to agree to its terms of use. If you decline, JazAI closes. Your memory, settings and models are not touched. You can also go back to the version you had before."
+"You did not agree to the terms, so JazAI was not updated." = "You did not agree to the terms, so JazAI was not updated."
+"This was asked from a companion device." = "This was asked from a companion device."
+
+# ======================================================================
 # ADDED BY YOU
 # ======================================================================
 ["Added by you"]

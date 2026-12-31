@@ -18,6 +18,8 @@ If voice cannot be set up, the install still finishes and Repair can try again.
 
 It never replaces an Ollama, Hindsight or memory database that is already on your computer.
 
+If Update (or an upgrade) cannot finish, because packages do not install or the new version does not start, the version you had is put back. Close JazAI before Restore and Uninstall too.
+
 If an older JazAI is installed, `install` upgrades it to the version this setup brings and keeps your settings and data. The version before is kept, so **Settings > Updates > Go back to the previous version** still works. Close JazAI before you install, update or repair.
 
 ## One file

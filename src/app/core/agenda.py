@@ -14,13 +14,14 @@ import hashlib
 import json
 import re
 import socket
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from app.core import safe_files
 from app.core import platform_support as plat
+from app.core.windows_zones import WINDOWS_ZONES
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_STEPS = 4000
@@ -65,6 +66,8 @@ class Event:
     rrule: dict = field(default_factory=dict)
     exdates: set = field(default_factory=set)
     recurrence_id: datetime | None = None
+    zone: tzinfo | None = None              # the zone the event was written in, and its start on that zone's clock:
+    wall: datetime | None = None            # a repeating event keeps its time there, also across summer time
 
 
 def unfold(text: str) -> list[str]:
@@ -111,6 +114,27 @@ def _to_local(value: datetime) -> datetime:
             return value.replace(tzinfo=None)
 
 
+def _zone(name: str):
+    """The time zone a TZID means, or None. Outlook writes Windows names such as "Eastern Standard Time"."""
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(WINDOWS_ZONES.get(name, name))
+    except Exception:
+        return None                             # unknown name, or no time zone data
+
+
+def source_time(value: str, params: dict):
+    """(start on the event's own clock, its zone) for a time that names one, else (None, None)."""
+    value = value.strip()
+    zone = timezone.utc if value.endswith(("Z", "z")) else _zone(params["TZID"]) if params.get("TZID") else None
+    if zone is None or params.get("VALUE") == "DATE":
+        return None, None
+    try:
+        return datetime.strptime(value.rstrip("Zz")[:15], "%Y%m%dT%H%M%S"), zone
+    except ValueError:
+        return None, None
+
+
 def parse_when(value: str, params: dict):
     """Returns (naive local datetime, is_all_day) or None."""
     value = value.strip()
@@ -122,14 +146,10 @@ def parse_when(value: str, params: dict):
         return None
     if value.endswith(("Z", "z")):
         return _to_local(stamp.replace(tzinfo=timezone.utc)), False
-    zone = params.get("TZID")
+    zone = _zone(params["TZID"]) if params.get("TZID") else None
     if zone:
-        try:
-            from zoneinfo import ZoneInfo
-            return _to_local(stamp.replace(tzinfo=ZoneInfo(zone))), False
-        except Exception:
-            pass                                # no time zone data: treat as your local time
-    return stamp, False
+        return _to_local(stamp.replace(tzinfo=zone)), False
+    return stamp, False                         # no zone, or one that is unknown here: your local time
 
 
 def parse_duration(value: str):
@@ -175,6 +195,8 @@ def parse_ics(text: str) -> list[Event]:
             current.setdefault(name, value)
         elif name in ("DTSTART", "DTEND", "RECURRENCE-ID"):
             current.setdefault(name, parse_when(value, params))
+            if name == "DTSTART":
+                current.setdefault("source", source_time(value, params))
         elif name == "EXDATE":
             for item in value.split(","):
                 when = parse_when(item, params)
@@ -201,7 +223,8 @@ def _finish(current):
     return Event(summary=clean(current.get("SUMMARY", "")) or "(no title)", start=start, end=end, all_day=all_day,
                  location=clean(current.get("LOCATION", ""), 60), uid=current.get("UID", ""),
                  rrule=parse_rrule(current["RRULE"]) if current.get("RRULE") else {},
-                 exdates=current["exdates"], recurrence_id=rid[0] if rid else None)
+                 exdates=current["exdates"], recurrence_id=rid[0] if rid else None,
+                 wall=current["source"][0], zone=current["source"][1])
 
 
 # ------------------------------------------------------------ repeating events
@@ -315,9 +338,15 @@ def occurrences(event: Event, start: datetime, end: datetime):
     if until and until < start - length:
         return found                            # it ended before the days you asked about
     seen = 0
-    for candidate in _candidates(event, None if count is not None else start - length):
-        if candidate < event.start:
+    series, since = event, start - length
+    if event.zone is not None:
+        # repeat on the event's own clock; the margin covers the difference between that clock and yours
+        series, since = replace(event, start=event.wall), since - timedelta(days=2)
+    for candidate in _candidates(series, None if count is not None else since):
+        if candidate < series.start:
             continue
+        if event.zone is not None:
+            candidate = _to_local(candidate.replace(tzinfo=event.zone))
         if (until and candidate > until) or (count is not None and seen >= count) or candidate >= end:
             break
         seen += 1

@@ -2,7 +2,7 @@
 
 A private AI assistant that runs entirely on your own computer (Windows first; early Linux and macOS versions are included, see below). It chats with a local model, remembers things only when you allow it, can listen and speak, and keeps a 3D map of what it remembers.
 
-> **Status:** early public release (version 0.1.x), tested mostly on one computer. Everything under **What it does** works today. Everything under **Planned** is not built yet.
+> **Status:** early public release (version 0.2.x), tested mostly on one computer. Everything under **What it does** is built; where something has not been tried for real, it says so. Everything under **Planned** is not built yet.
 
 ## Install
 
@@ -39,13 +39,16 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 - **Local chat** with `qwen3.5:2b` through [Ollama](https://ollama.com). Nothing goes to a cloud AI service. A model advisor checks your memory, graphics card and disk and suggests a bigger model if yours can run it ([docs/model-advisor.md](docs/model-advisor.md)).
 - **Long-term memory** (Hindsight), a separate private bank per installation. The **Observation Lock** is on by default: nothing you say is saved until you unlock it.
 - **Knowledge Library**: search offline knowledge and import `.zim` archives. Imported text is always marked unverified ([docs/knowledge-library.md](docs/knowledge-library.md)).
-- **Obsidian notes**: point JazAI at your vault and it reads your Markdown notes into the Knowledge Library, read only and marked unverified. It skips hidden folders and any folder you name, re-reads only what changed, and never changes a note ([docs/obsidian.md](docs/obsidian.md)).
+- **Obsidian notes**: point JazAI at your vault and it reads your Markdown notes into the Knowledge Library, read only and marked unverified. It skips hidden folders and any folder you name, re-reads only what changed, and never changes a note ([docs/obsidian.md](docs/obsidian.md)). Say "make a note: ..." and it creates a new file in one folder of your vault, after asking the first time.
 - **Voice** (optional): hold a button to talk and hear replies. Speech recognition and speech output run on your PC ([docs/voice.md](docs/voice.md)).
 - **Personality**: pick the assistant's name (also its wake word), what it calls you, and a speaking style ([docs/personality.md](docs/personality.md)).
+
+- **Internet lookups** (off by default): "look up the moon on wikipedia" or "read example.com/page". The answer is the page's own text, marked unverified; not yet checked against the real internet ([docs/web-research.md](docs/web-research.md)).
 
 **See what it is doing**
 - **Status ring and orb**: online, listening, thinking or speaking, and which model is in use. Swap the ring for an animated orb ([docs/hud.md](docs/hud.md)).
 - **Pop-out orb with quick chat**: the orb can live on your desktop as its own always-on-top window. Click it to open a small chat panel next to it, type or hold **Talk**, and read the reply, even when the main window is minimized. Double-click opens the main window ([docs/sprite.md](docs/sprite.md)).
+- **Your own avatar**: use your own picture or make a face ([docs/avatar.md](docs/avatar.md)).
 - **Brain map**: a 3D map of what JazAI remembers. Drag to rotate, search, filter, read a memory in full, and shift-click two memories to trace the path between them. Tick other brains to view them together, and copy chosen memories into this brain with a button that asks first ([docs/brain.md](docs/brain.md), [docs/brain-explore.md](docs/brain-explore.md)).
 
 **Get things done**
@@ -54,8 +57,12 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 - **Calendar**: add your Google, Outlook or Apple calendar with its private calendar link (or an exported `.ics` file), then ask "what's on my calendar today?" or "what's my next meeting?". Online calendars refresh every 30 minutes; it is read-only and needs no sign-in ([docs/calendar.md](docs/calendar.md)).
 - **Website teardown**: "how is example.com built?" reads one public page (never runs its scripts) and reports the framework, hosting, tracking and more. It asks before each new site ([docs/teardown.md](docs/teardown.md)).
 
+- **Home Assistant**: ask how things are at home, and let JazAI change only the devices you allow. It asks every time for locks, alarms, doors, heating and cooling ([docs/home.md](docs/home.md)).
+
 **Connect a device**
-- **Companion link (PC side)**: a small Wi-Fi device can use JazAI as its brain. Off by default, pairs with a 6-digit code the device shows, and a simulator on your PC stands in for real hardware. Firmware for two Waveshare boards, the round ESP32-S3-Touch-AMOLED-1.75C and the ESP32-S3-Touch-AMOLED-2.06 watch, is included as a first version, not yet tested on real hardware ([firmware](firmware/JazAI_Companion/README.md), [docs/companion.md](docs/companion.md)).
+- **Companion link (PC side)**: a small Wi-Fi device can use JazAI as its brain. Off by default, pairs with a 6-digit code the device shows, and a simulator on your PC stands in for real hardware. Firmware for two Waveshare boards, the round ESP32-S3-Touch-AMOLED-1.75C and the ESP32-S3-Touch-AMOLED-2.06 watch, is included as a first version (one file for both boards), not yet tested on real hardware ([firmware](firmware/JazAI_Companion/README.md), [docs/companion.md](docs/companion.md)).
+- **Talk to JazAI from Home Assistant**: Assist can send questions to JazAI over the companion link ([home-assistant/README.md](home-assistant/README.md)).
+- **JazAI Raz**: a Raspberry Pi as a home base for JazAI. Never run on a real Pi yet ([raz/README.md](raz/README.md)).
 
 ## Pages
 
@@ -71,7 +78,7 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 
 - The model and the memory service run on your computer.
 - With the Observation Lock on, new messages are not saved. Existing memory can still be used to answer.
-- On its own, JazAI contacts GitHub (to see if a new release exists; nothing about you is sent) and nothing else. The Kiwix catalog is searched only when you click its button, and a website teardown reads only the site you name, after you say yes. A calendar link you add is read every 30 minutes. Everything JazAI can contact is listed in [docs/privacy.md](docs/privacy.md).
+- On its own, JazAI contacts GitHub (to see if a new release exists; nothing about you is sent) and nothing else. The Kiwix catalog is searched only when you click its button, and a website teardown reads only the site you name, after you say yes. A calendar link you add is read every 30 minutes. If you set them up, JazAI also talks to your Home Assistant, and fetches a web page or Wikipedia article when you ask it to look something up. Everything JazAI can contact is listed in [docs/privacy.md](docs/privacy.md).
 - Voice runs on your PC. Setup downloads the speech models once; after that no audio leaves it.
 - Replies from the model can never trigger commands, reminders or teardowns: those are recognized by plain rules in what you type or say.
 

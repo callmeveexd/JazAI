@@ -19,6 +19,7 @@ JazAI runs on your computer. There are no accounts, no analytics and no crash re
 | Changing the AI model | Only when you choose another model and confirm | The Ollama model registry | A plain download request |
 | Website teardown | Only when you ask, after you say yes for that site | The one site you name | A plain request for one page |
 | Internet lookups | Only if you turn them on in Settings, and then only when you ask JazAI to look something up; each site except English Wikipedia needs your Yes first | The page you asked for | A plain request for one page, or your search words for Wikipedia; no cookies, no login |
+| Home Assistant | Only if you connect it in Settings > Home | The Home Assistant address you typed | Your access token, requests for device states, and the changes you allow |
 | Kiwix catalog search | Only when you click its button | The public Kiwix catalog | Your search text |
 | Local Kiwix server | Only if you start one | `127.0.0.1` (this computer) | Your search text; it never leaves this computer |
 | Calendar link | Every 30 minutes and on **Sync now**, only if you added a link | The link you added (public https addresses only) | A plain request; the link is kept private and never logged |

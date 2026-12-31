@@ -160,13 +160,17 @@ class BrainMapView(QWidget):
         if positions is None or any(key not in positions for key in self.by_key):
             positions = self._settled(self.nodes, self.edges, previous, self.repel, self.length)
         self.pos = {key: positions[key] for key in self.by_key}
-        self.selected = self.hover = None
+        read, self.selected, self.hover = self.selected, None, None
+        if read is not None and self.is_visible(read):
+            self.selected = read                # a refresh must not close the memory you are reading
         self.path = []
         self._glide = self._focus_goal = None
         self._update_match()
         self.message = "" if self.nodes else (
             "No memories in this brain yet. Chat with JazAI and what it keeps will appear here.")
         self._measure()
+        if read is not None:
+            self.selection_changed.emit(self.selected or "")
         self.update()
 
     # ---- exploring: filters, search, hubs, focus, path, forces
@@ -731,7 +735,9 @@ class BrainPage(QWidget):
             self.refresh_explore()
             self.status.setText("This brain has no memories yet.")
             return
+        tab = self.tabs.currentIndex()
         self.view.set_graph(merged, self.current_bank, positions)
+        self.tabs.setCurrentIndex(tab)          # putting the inspector up to date does not switch to it
         self.refresh_explore()
         cross = sum(1 for e in merged["edges"] if e["type"] in ("same", "shared"))
         text = "%d memories" % len(merged["nodes"])

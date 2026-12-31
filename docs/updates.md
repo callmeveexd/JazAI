@@ -13,6 +13,7 @@ The installed copy of JazAI can update itself from this project's GitHub release
 - **JazAI Setup** in the Start menu can update too. Close JazAI first (Repair and Update refuse while it is open).
 - Progress and errors are written to `%LOCALAPPDATA%\JazAI\logs\update.log`.
 - A git or development folder never updates itself; only the installed copy does.
+- **Update now** shows the new version's [Terms of Use](../setup/TERMS.txt) before installing it, if you have not already agreed to that terms version. Declining leaves your install as it was. Setup asks you to type AGREE when you install or update through it.
 
 ## Safety
 

@@ -4,25 +4,56 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 [Releases page](https://github.com/callmeveexd/JazAI/releases). Version numbers follow
 `0.MINOR.PATCH` while JazAI is an early release.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-31
 
-- One companion firmware for watch and round board, vector face art and JazAI Raz for Raspberry Pi (not yet tried on real hardware).
+New features, and fixes found while testing them. The new work was tested with automated tests on Linux, with Windows behaviour simulated and stand-ins for outside services. The companion firmware and JazAI Raz have not been tried on real hardware, and the Linux and macOS versions are early.
 
-- **Early Linux and macOS versions.** One small module now holds every difference between systems (data folders, programs, starting and stopping services, opening folders, volume keys, hardware checks). `setup/install-linux.sh` and `setup/install-macos.sh` install JazAI into your own account without administrator rights, and a new test workflow runs the tests on Windows, Linux and macOS. Windows behaves exactly as before. Linux has been tried in a clean test environment and macOS has not been run on a Mac. Speech setup, a bundled Ollama and a signed macOS app are not done. See `docs/linux.md` and `docs/macos.md`.
-- **Terms of Use.** Setup (the Windows installer, its Repair and Update window, and the Linux and macOS scripts) now shows `setup/TERMS.txt` and asks you to type AGREE before it installs or updates anything. `--yes` does not accept the terms; `--accept-terms` does. Your agreement is saved on your computer as a version number and a time, nothing else. The terms cover no malicious use, your own responsibility for your computer and actions, a request that developers publish their changes as a fork, and third-party arbitration for disputes.
-- **Smoother setup.** A dropped connection while downloading now ends with a plain message instead of a traceback, the Python installer's result is checked, and setup prints where its log is. A setup test that could download a real installer was fixed earlier in 0.1.10.
-- **Internet lookups in the app.** Settings has a new Internet lookups section: the on/off switch (off by default), a Stop button, the websites you approved, a per-hour limit and the list of everything fetched. JazAI goes online only when you ask: "look up the moon on wikipedia", "read example.com/page", then "save that to my library" (kept as unverified). The answer is the page's own opening text with its source and date, not something the AI model writes. See `docs/web-research.md`.
+**Updating from 0.1.x:** use **Settings > Updates > Update now**, or run `JazAI-Setup-0.2.0.exe` once it is on the release page. JazAI now has [Terms of Use](https://github.com/callmeveexd/JazAI/blob/main/setup/TERMS.txt). Setup asks you to agree to them. After updating from 0.1.x with **Update now**, JazAI asks the first time it starts.
 
-- **Safe internet reader (first piece).** JazAI can read one public web page, or ask Wikipedia, and hand back plain text marked unverified with its address and date. Off by default; it asks once per website, only opens public web addresses, never downloads files, keeps no cookies, limits itself to 20 lookups an hour, logs everything, and treats page text as data, never as orders. Not switched on in the app yet. See `docs/web-research.md`.
+### Your home, notes and the internet
 
-- **Kiwix server client (first piece).** JazAI can now talk to a Kiwix server (`kiwix-serve`) running on this computer: list its books, search the whole archive and read an article as plain text, marked unverified. It only connects to this computer, stops at fixed size limits, and never downloads anything. Not switched on yet. See `docs/kiwix.md`.
+All of these do nothing until you set them up or turn them on.
 
-- Home Assistant integration: Assist can talk to JazAI over the companion link (see home-assistant/README.md).
+- **Ask about your home.** Settings > Home connects JazAI to Home Assistant: "is the front door closed", "are any lights on", "home status". Only the devices you tick are mentioned. See `docs/home.md`.
+- **Control your home, with your permission.** Tick devices under Settings > Home > What JazAI may control. JazAI asks the first time, and every time for locks, alarms, doors, heating and cooling.
+- **Talk to JazAI from Home Assistant.** A new integration lets Assist send questions to JazAI over the companion link. See `home-assistant/README.md`.
+- **Read your Obsidian vault.** Knowledge Library > Choose Obsidian Vault reads your Markdown notes in as unverified source material. It never changes a note. See `docs/obsidian.md`.
+- **Save notes to Obsidian.** "Make a note: ..." creates a new file in one folder of your vault. JazAI asks the first time and never edits or deletes anything there.
+- **Internet lookups.** Off by default. "Look up the moon on wikipedia" or "read example.com/page", then "save that to my library". JazAI asks before opening a website you have not allowed (English Wikipedia is built in) and logs what it fetched. The answer is the page's own text with its address and date, marked unverified. It has not yet been checked against the real internet. See `docs/web-research.md`.
+- **Kiwix server client.** The part that talks to a local `kiwix-serve` is included, but nothing in the app uses it yet, and it has not been tried with a real server. See `docs/kiwix.md`.
 
-- **Control your home, with your permission.** Tick devices under Settings > Home > What JazAI may control. JazAI asks the first time, and every time for locks, alarms, doors, heating and cooling. See `docs/home.md`.
-- **Ask about your home.** Settings > Home connects JazAI to Home Assistant, read only: "is the front door closed", "are any lights on", "home status". Only the devices you tick are mentioned. See `docs/home.md`.
-- **Save notes to Obsidian.** "Make a note: ..." or "save that to Obsidian" creates a new file in one folder of your vault (`JazAI` unless you choose another). JazAI asks the first time and never edits or deletes anything in the vault.
-- **Read your Obsidian vault.** Knowledge Library > Choose Obsidian Vault. JazAI reads the Markdown notes into the Knowledge Library as unverified source material, split by heading, so it can use your own notes when you ask. Read only: it never changes a note. It skips hidden folders (such as `.obsidian`), folders named JazAI and any folder you choose, checks again every 30 minutes, re-reads only notes that changed, and drops notes you deleted. **Remove Vault Notes** takes every imported note back out. See `docs/obsidian.md`.
+### Looks and wording
+
+- **Your own avatar.** Settings > Avatar: use your own picture or make a face. See `docs/avatar.md`.
+- **Pop out / Pop in** button for the orb.
+- **Your own wording and app icon.** `src/app/branding` holds a text file and the icon. An update replaces that folder, so keep a copy of your changes.
+
+### Devices and other systems
+
+- **One companion firmware file** for both the round board and the watch. It finds out which board it is on. This detection has not been tried on a real board. Boards that run the 0.1.12 firmware keep working and do not need flashing. See `firmware/JazAI_Companion/README.md`.
+- **JazAI Raz (new, never run on a real Raspberry Pi).** A Raspberry Pi can be a home base that uses the PC when it is on and a small model when it is off. See `raz/README.md`.
+- **Early Linux and macOS versions.** `setup/install-linux.sh` and `setup/install-macos.sh` install JazAI into your own account. Linux has been tried in a clean test environment; macOS has not been run on a Mac. Speech setup, a bundled Ollama and a signed macOS app are not done. See `docs/linux.md` and `docs/macos.md`.
+- **Vector face drawings** (`art/`) and their compiler are in the source for future screen sizes. The two boards do not use them yet.
+
+### Setup
+
+- Setup (the Windows installer, its Repair and Update window, and the Linux and macOS scripts) shows the Terms of Use and asks you to type AGREE before it installs or updates. `--yes` does not accept them; `--accept-terms` does. Your agreement is saved on your computer as a version number and a time.
+- If Repair or Update fails partway, the previous app is put back. Update no longer replaces a newer version with an older one. Uninstall and Restore ask you to close JazAI first.
+- A dropped connection while downloading now ends with a plain message, the Python installer's result is checked, and setup prints where its log is.
+
+### Fixes
+
+- Website teardown and calendar links connect to the same address that was checked, so a site cannot point JazAI at your own network in between.
+- "Cancel the timer" no longer starts another one, and spoken times such as "half an hour" or "two and a half minutes" work.
+- "Cancel my 5 pm reminder" no longer takes the 5 for a reminder number.
+- A message sent while Observation Lock is on stays unsaved, even if you unlock before the answer arrives.
+- A website teardown asked from a companion device now sends it the result, not only "Looking".
+- With Observation Lock on, `commands.log` keeps the kind of action, the outcome and the time, not your words. Entries already in the log are not changed.
+- Calendar events with Windows time zone names, and repeating events across summer time, show the right time.
+- Approval boxes say when a request came from a companion device.
+- Talking or using the orb's quick chat no longer erases a half-typed message.
+- Knowledge Library text such as "x < 5" is no longer cut out as if it were a web tag.
+
 ## [0.1.13] - 2026-12-28
 
 Fixes found by checking 0.1.12 again. Tested on Linux with Windows behaviour simulated. The companion firmware is the same as in 0.1.12, so boards do not need flashing again.

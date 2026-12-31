@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget, QPushButton,
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMessageBox, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from app.core import home, home_actions
@@ -61,5 +61,9 @@ class HomeControlDialog(QDialog):
     def save(self):
         chosen = {entity for entity in self._ticked(2)
                   if self.table.item([e for _n, e in self.rows].index(entity), 2).flags() & Qt.ItemIsEnabled}
-        home_actions.save_control(self._ticked(1), chosen)
+        try:
+            home_actions.save_control(self._ticked(1), chosen)
+        except OSError as error:
+            QMessageBox.warning(self, "What JazAI may control", "Nothing was saved: %s" % error)
+            return
         self.accept()

@@ -78,6 +78,11 @@ def main(argv=None) -> int:
     try:
         script = extract(folder)
         code = subprocess.run(build_command(script, args)).returncode
+    except OSError as error:         # a full disk, or a virus scanner holding the unpacked files: say so, do not vanish
+        print("JazAI Setup could not start: %s\nFree some disk space, then run it again." % error)
+        code = 1
+    except KeyboardInterrupt:
+        code = 130
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if interactive:

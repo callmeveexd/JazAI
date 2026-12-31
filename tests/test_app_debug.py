@@ -282,7 +282,7 @@ class Window(unittest.TestCase):
         window = Fake()
         queue = iter(outcomes)
         for target, name, value in (
-                (chat_app.web_research_panel, "ask_site_approval", lambda p, host, url="": window.asked.append(host) or answer),
+                (chat_app.web_research_panel, "ask_site_approval", lambda p, host, url="", **k: window.asked.append(host) or answer),
                 (chat_app.web_lookup, "run_safe", lambda request, fetcher: next(queue)),
                 (chat_app.commands, "log", lambda entry: None),
                 (chat_app.commands, "load_approved", lambda: {"teardown:example.com"}),

@@ -13,6 +13,7 @@ Options: --yes  --dry-run  --offline-dir DIR  --with-node  --remove-data  --file
 """
 import argparse
 import base64
+import errno
 import hashlib
 import http.client
 import json
@@ -36,6 +37,15 @@ HINDSIGHT_URL = "http://127.0.0.1:8888/openapi.json"
 
 class SetupError(Exception):
     pass
+
+
+def explain(error):
+    """One line for a failure. A full disk gets said as that, not as a list of every file that could not be copied."""
+    text = str(error)
+    if getattr(error, "errno", None) == errno.ENOSPC or getattr(error, "winerror", None) == 112 or any(
+            sign in text for sign in ("[Errno 28]", "[WinError 112]", "No space left on device")):
+        return "The disk is full. Free some space and run setup again. Your settings and memory were not touched."
+    return text
 
 
 # ---------------------------------------------------------------- paths and logging
@@ -91,6 +101,9 @@ class Context:
             pass
 
     def ask(self, question, default=True):
+        if self.dry_run:    # a dry run changes nothing, so it walks through every step without stopping to ask
+            self.log("[dry run] would ask: %s" % question)
+            return True
         if self.yes:
             self.log("%s -> yes (--yes)" % question)
             return True
@@ -174,7 +187,15 @@ def fetch(ctx, entry):
                 if total and time.time() - last > 5:
                     last = time.time()
                     ctx.log("  %d%% (%d of %d MB)" % (done * 100 // total, done >> 20, total >> 20))
+        if done < total:
+            raise http.client.IncompleteRead(b"", total - done)
     except (OSError, http.client.HTTPException) as error:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if explain(error) != str(error):
+            raise SetupError(explain(error))
         raise SetupError("Could not download %s (%s). Check the internet connection and try again." % (entry["file"], error))
     if sha256_file(partial).lower() != expected:
         partial.unlink(missing_ok=True)
@@ -187,10 +208,29 @@ def run(ctx, command, env=None, cwd=None, check=True):
     ctx.log("> " + " ".join(str(part) for part in command))
     if ctx.dry_run:
         return 0
-    result = subprocess.run(command, env=env, cwd=cwd)
-    if check and result.returncode != 0:
-        raise SetupError("Command failed (exit %d): %s" % (result.returncode, command[0]))
-    return result.returncode
+    if getattr(ctx, "capture_output", False):
+        code = run_into_log(ctx, command, env, cwd)
+    else:
+        code = subprocess.run(command, env=env, cwd=cwd).returncode
+    if check and code != 0:
+        raise SetupError("Command failed (exit %d): %s" % (code, command[0]))
+    return code
+
+
+def run_into_log(ctx, command, env=None, cwd=None):
+    """The setup window has no console: what pip and Ollama say (and why they failed) goes into its log."""
+    last = ""
+    with subprocess.Popen(command, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        for line in process.stdout:
+            line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).rstrip()
+            # "ollama pull" redraws its progress line many times a second; one line per percent is enough.
+            key = re.sub(r"(\d+%).*", r"\1", line)
+            if line and key != last:
+                last = key
+                ctx.log("  " + line)
+    return process.returncode
 
 
 def url_ok(url, timeout=3):
@@ -436,10 +476,14 @@ def import_offline_model(ctx, tag):
             raise SetupError("The offline pack is missing a model file (%s)." % blob)
         ctx.log("  Copying %s (%d MB)..." % (blob[:19], (whole.stat().st_size if whole.is_file() else sum(p.stat().st_size for p in parts)) >> 20))
         temporary = blobs / (blob + ".tmp")
-        with open(temporary, "wb") as handle:
-            for piece in ([whole] if whole.is_file() else parts):
-                with open(piece, "rb") as reader:
-                    shutil.copyfileobj(reader, handle, 1024 * 1024)
+        try:
+            with open(temporary, "wb") as handle:
+                for piece in ([whole] if whole.is_file() else parts):
+                    with open(piece, "rb") as reader:
+                        shutil.copyfileobj(reader, handle, 1024 * 1024)
+        except BaseException:
+            temporary.unlink(missing_ok=True)       # gigabytes: do not leave them on a full disk
+            raise
         if sha256_file(temporary) != digest.split(":")[1]:
             temporary.unlink(missing_ok=True)
             raise SetupError("A model file from the offline pack did not match its checksum (%s). Nothing was installed." % blob)
@@ -536,14 +580,93 @@ def recover_interrupted_update(ctx):
     for folder in (ctx.paths.root / "app.swap", ctx.paths.previous):
         if (folder / "src" / "app" / "ui" / "chat_app.py").is_file():
             rename_with_retry(folder, ctx.paths.app)
+            swap_marker(ctx).unlink(missing_ok=True)
             ctx.log("  An update was interrupted; the version from before it was put back.")
             return
+
+
+# While an update is under way the version that worked waits in app.swap, and this marker says so. It is only given
+# up (to app.previous) once the new version's packages are in, so a failed or interrupted update can be taken back.
+def swap_marker(ctx):
+    return ctx.paths.root / "app.swap.pending"
+
+
+def swap_pending(ctx):
+    return (swap_marker(ctx).is_file() and ctx.paths.app.is_dir()
+            and (ctx.paths.root / "app.swap" / "src" / "app" / "ui" / "chat_app.py").is_file())
+
+
+def discard(folder):
+    """Remove a folder in one move, so a file in use never leaves half of it under its own name."""
+    if not folder.exists():
+        return
+    trash = folder.with_name("app.trash-%d" % time.time_ns())
+    try:
+        rename_with_retry(folder, trash)
+    except OSError:
+        trash = folder
+    shutil.rmtree(trash, ignore_errors=True)
+
+
+def commit_app(ctx):
+    if ctx.dry_run or not swap_pending(ctx):
+        return
+    spare = ctx.paths.root / "app.swap"
+    if installed_version(spare) == installed_version(ctx.paths.app) is not None:
+        swap_marker(ctx).unlink(missing_ok=True)
+        discard(spare)                  # reinstalling: keep the older version you can go back to
+        return
+    discard(ctx.paths.previous)
+    try:
+        rename_with_retry(spare, ctx.paths.previous)
+        ctx.log("  Previous version kept at %s" % ctx.paths.previous)
+    except OSError as error:
+        ctx.log("  The previous version could not be kept (%s)." % error)
+    swap_marker(ctx).unlink(missing_ok=True)
+
+
+def _requirements(folder):
+    try:
+        return (folder / "requirements.txt").read_bytes()
+    except OSError:
+        return b""
+
+
+def roll_back_app(ctx):
+    """Put back the version that was installed before an update that could not be finished."""
+    if ctx.dry_run or not swap_pending(ctx):
+        return
+    spare = ctx.paths.root / "app.swap"
+    changed = _requirements(spare) != _requirements(ctx.paths.app)
+    failed = ctx.paths.root / ("app.trash-%d" % time.time_ns())
+    try:
+        require_closed(ctx)             # the new version may have been opened while its packages installed
+        rename_with_retry(ctx.paths.app, failed)
+        try:
+            rename_with_retry(spare, ctx.paths.app)
+        except OSError:
+            rename_with_retry(failed, ctx.paths.app)
+            raise
+    except (OSError, SetupError) as error:
+        ctx.log("  The old version could not be put back yet (%s). Close JazAI and run Update again." % error)
+        return
+    swap_marker(ctx).unlink(missing_ok=True)
+    shutil.rmtree(failed, ignore_errors=True)
+    ctx.log("  The update did not finish, so the version you had was put back.")
+    if changed and ctx.paths.venv_python.is_file():
+        try:                                # pip may have replaced some packages before it failed
+            build_venv(ctx)
+        except (SetupError, OSError) as error:
+            ctx.log("  Its Python packages could not all be put back (%s). Run Repair when you are online." % explain(error))
 
 
 def step_app(ctx):
     ctx.log("[3/9] JazAI application files")
     entry = ctx.lock["app"]
     recover_interrupted_update(ctx)
+    if not ctx.dry_run:
+        for leftover in ctx.paths.root.glob("app.trash-*"):
+            shutil.rmtree(leftover, ignore_errors=True)
     present = (ctx.paths.app / "src" / "app" / "ui" / "chat_app.py").is_file()
     installed, offered = installed_version(ctx.paths.app), parse_version(entry.get("version"))
     older = bool(present and installed and offered and installed < offered and not getattr(ctx, "repairing", False))
@@ -554,8 +677,11 @@ def step_app(ctx):
         return
     if getattr(ctx, "refresh_app", False):
         newest = latest_release_entry(ctx)
-        if newest:
+        if newest and (parse_version(newest["version"]) or (0, 0, 0)) >= (offered or (0, 0, 0)):
             entry = newest
+            if present and installed and installed > parse_version(entry["version"]):
+                ctx.log("  JazAI %d.%d.%d is newer than the newest release (%s), so it was kept." % (installed + (entry["version"],)))
+                return
         else:
             if present and installed and offered and installed >= offered:
                 # Never put an older version over a newer one just because GitHub could not be asked.
@@ -595,36 +721,43 @@ def install_app_from_zip(ctx, archive, work):
     root.mkdir(parents=True, exist_ok=True)
     staging = root / "app.new"
     shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(source, staging)
+    try:
+        shutil.copytree(source, staging)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     if ctx.paths.app.exists():
-        same = installed_version(ctx.paths.app) == installed_version(staging) is not None
-        spare = root / "app.swap"
-        shutil.rmtree(spare, ignore_errors=True)
         require_closed(ctx)                 # it may have been opened again during the download
+        # After an update that was cut off, app.swap holds the version that worked: that one stays, the unfinished one goes.
+        pending = swap_pending(ctx)
+        aside = root / ("app.trash-%d" % time.time_ns() if pending else "app.swap")
+        if not pending:
+            swap_marker(ctx).unlink(missing_ok=True)
+            shutil.rmtree(aside, ignore_errors=True)
         try:
-            ctx.paths.app.rename(spare)
+            ctx.paths.app.rename(aside)
         except OSError:
             stop_own_ollama(ctx)            # it may have been started from inside the app folder
             stop_leftover_voice_helper(ctx)
             try:
-                rename_with_retry(ctx.paths.app, spare)
+                rename_with_retry(ctx.paths.app, aside)
             except OSError as error:
                 raise SetupError(IN_USE % error)
         try:
+            if not pending:
+                swap_marker(ctx).write_text("update under way\n", encoding="utf-8")
             rename_with_retry(staging, ctx.paths.app)
         except OSError as error:
-            rename_with_retry(spare, ctx.paths.app)
-            raise SetupError("The new version could not be put in place, so the old one was put back (%s). Try again." % error)
-        if same:                            # reinstalling: keep the older version you can go back to
-            shutil.rmtree(spare, ignore_errors=True)
-        else:
-            shutil.rmtree(ctx.paths.previous, ignore_errors=True)
-            try:
-                rename_with_retry(spare, ctx.paths.previous)
-                ctx.log("  Previous version kept at %s" % ctx.paths.previous)
-            except OSError as error:
-                ctx.log("  The previous version could not be kept (%s)." % error)
+            rename_with_retry(aside, ctx.paths.app)
+            if not pending:
+                swap_marker(ctx).unlink(missing_ok=True)
+            raise SetupError("The new version could not be put in place, so the old one was put back (%s). Try again." % explain(error))
+        if pending:
+            shutil.rmtree(aside, ignore_errors=True)
+        if not getattr(ctx, "hold_app", False):
+            commit_app(ctx)
     else:
+        swap_marker(ctx).unlink(missing_ok=True)
         rename_with_retry(staging, ctx.paths.app)
     ctx.log("  Installed to %s" % ctx.paths.app)
 
@@ -652,7 +785,9 @@ def step_venv(ctx):
 
 
 def build_venv(ctx):
-    if not ctx.paths.venv_python.is_file():
+    # An environment that was interrupted while it was made has a python.exe but no pip. Never remade from inside itself.
+    broken = not voice_environment_ready(ctx.paths.venv) and Path(sys.prefix).resolve() != ctx.paths.venv.resolve()
+    if broken:
         run(ctx, [sys.executable, "-m", "venv", str(ctx.paths.venv)])
     requirements = ctx.paths.app / "requirements.txt"
     run(ctx, [str(ctx.paths.venv_python), "-m", "pip", "install", "--disable-pip-version-check",
@@ -774,7 +909,7 @@ def find_voice_python(ctx):
 
 
 def voice_environment_ready(venv):
-    """An environment that was interrupted while it was made has a python.exe but no pip."""
+    """Also used for JazAI's own environment. An environment that was interrupted while it was made has a python.exe but no pip."""
     return (venv / "Scripts" / "python.exe").is_file() and (venv / "Lib" / "site-packages" / "pip").is_dir()
 
 
@@ -852,8 +987,10 @@ def step_shortcut(ctx):
         # Not started inside app: programs JazAI opens inherit the folder, and it must be free when an update swaps it.
         % tuple(map(ps_quote, (link, ctx.paths.venv_pythonw, ctx.paths.app / "src" / "app" / "ui" / "chat_app.py", ctx.paths.root)))
     )
-    run(ctx, ["powershell", "-NoProfile", "-Command", script])
-    ctx.log("  Created %s" % link)
+    if run(ctx, ["powershell", "-NoProfile", "-Command", script], check=False) == 0:
+        ctx.log("  Created %s" % link)
+    else:       # for example Windows' Controlled folder access protecting the Desktop
+        ctx.log("  The Desktop shortcut could not be made. Start JazAI Setup from the Start menu and choose Repair to try again.")
     install_setup_tools(ctx)
 
 
@@ -883,6 +1020,15 @@ def install_setup_tools(ctx):
     ctx.log("  Added 'JazAI Setup' to the Start menu (Repair, Update, Backup, Restore, Diagnostics).")
 
 
+def packages_import(ctx):
+    code = "import PySide6.QtWidgets, requests, aiohttp, hindsight_client; import app.core.engine, app.core.model_settings"
+    try:
+        return subprocess.run([str(ctx.paths.venv_python), "-c", code], env=_venv_env(ctx), capture_output=True,
+                              timeout=600).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def step_verify(ctx):
     ctx.log("[9/9] Checking everything")
     problems = []
@@ -891,8 +1037,7 @@ def step_verify(ctx):
         return
     if not (ctx.paths.venv / "Scripts" / "hindsight-api.exe").is_file():
         problems.append("hindsight-api.exe is missing from the JazAI environment")
-    code = "import PySide6.QtWidgets, requests, aiohttp, hindsight_client; import app.core.engine, app.core.model_settings"
-    if subprocess.run([str(ctx.paths.venv_python), "-c", code], env=_venv_env(ctx), capture_output=True).returncode != 0:
+    if not packages_import(ctx):
         problems.append("JazAI's Python packages do not import")
     if not find_ollama(ctx):
         problems.append("Ollama was not found")
@@ -953,7 +1098,21 @@ def ensure_terms(ctx):
 
 def install(ctx):
     ensure_terms(ctx)
-    for step in (step_system, step_ollama, step_app, step_venv, step_model, step_node, step_voice, step_shortcut, step_verify):
+    step_system(ctx)
+    step_ollama(ctx)
+    ctx.hold_app = True             # the old version is kept at hand until the new one's packages work
+    try:
+        step_app(ctx)
+        step_venv(ctx)
+        if swap_pending(ctx) and not ctx.dry_run and not packages_import(ctx):
+            raise SetupError("The new version of JazAI does not start with the packages installed here. Try Repair, then Update again.")
+    except BaseException:
+        roll_back_app(ctx)
+        raise
+    finally:
+        ctx.hold_app = False
+    commit_app(ctx)
+    for step in (step_model, step_node, step_voice, step_shortcut, step_verify):
         step(ctx)
     if ctx.dry_run:
         ctx.log("\nDry run finished. Nothing was changed.")
@@ -1031,13 +1190,19 @@ def backup(ctx, prefix="JazAI-backup"):
         counter += 1
         target = p.backups / ("%s-%s-%d.zip" % (prefix, stamp, counter))
     count = 0
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
-        for part in BACKUP_PARTS:
-            base = p.data / part
-            for file in (base.rglob("*") if base.is_dir() else []):
-                if file.is_file():
-                    zf.write(file, file.relative_to(p.data).as_posix())
-                    count += 1
+    partial = target.with_name(target.name + ".part")     # a half-written backup must never be the one Restore picks
+    try:
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as zf:
+            for part in BACKUP_PARTS:
+                base = p.data / part
+                for file in (base.rglob("*") if base.is_dir() else []):
+                    if file.is_file():
+                        zf.write(file, file.relative_to(p.data).as_posix())
+                        count += 1
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     ctx.log("Backed up %d files to %s" % (count, target))
     ctx.log("Note: the memory database is managed by Hindsight and is not part of this backup.")
     return target
@@ -1046,17 +1211,45 @@ def backup(ctx, prefix="JazAI-backup"):
 def restore(ctx, file=None):
     p = ctx.paths
     if file is None:
-        found = sorted(p.backups.glob("JazAI-backup-*.zip")) if p.backups.is_dir() else []
+        found = sorted(p.backups.glob("JazAI-backup-*.zip"), key=lambda f: (f.stat().st_mtime, f.name)) if p.backups.is_dir() else []
         if not found:
             raise SetupError("No backups found in %s" % p.backups)
         file = found[-1]
     file = Path(file)
     if not file.is_file():
         raise SetupError("Backup not found: %s" % file)
+    if not ctx.dry_run:
+        require_closed(ctx)             # it has the Knowledge Library and settings open
+    with zipfile.ZipFile(file) as zf:
+        wanted = [n for n in zf.namelist() if not n.endswith("/") and n.startswith(tuple(part + "/" for part in BACKUP_PARTS))]
+    if not wanted:
+        raise SetupError("%s is not a JazAI backup, so nothing was changed." % file.name)
     if not ctx.ask("Restore settings and Knowledge Library from %s? Current ones are saved to a safety backup first." % file.name):
         return
+    if ctx.dry_run:
+        ctx.log("[dry run] would restore %d files from %s" % (len(wanted), file))
+        return
+    require_closed(ctx)
     backup(ctx, prefix="JazAI-before-restore")
-    safe_extract(file, p.data)
+    p.data.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="restore-", dir=p.data))
+    try:
+        safe_extract(file, work)        # unpacked whole first: a damaged backup or full disk changes nothing
+        base = p.data.resolve()
+        for name in wanted:
+            source, target = work / name, p.data / name
+            if base not in target.resolve().parents or not source.is_file():
+                raise SetupError("The archive contains an unsafe path: %s" % name)
+        for name in wanted:
+            target = p.data / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # A journal left by a crashed JazAI belongs to the file being replaced and would damage the restored one.
+            for suffix in ("-wal", "-shm", "-journal"):
+                if target.suffix in (".sqlite3", ".sqlite", ".db") and name + suffix not in wanted:
+                    target.with_name(target.name + suffix).unlink(missing_ok=True)
+            (work / name).replace(target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     ctx.log("Restored from %s" % file)
 
 
@@ -1072,6 +1265,7 @@ def uninstall(ctx):
         return
     left = False
     if not ctx.dry_run:
+        require_closed(ctx)             # removing it while open would leave half of it
         stop_own_ollama(ctx)
         stop_leftover_voice_helper(ctx)
         for _ in range(5):
@@ -1084,13 +1278,30 @@ def uninstall(ctx):
             link.unlink(missing_ok=True)
     if left:
         ctx.log("Some files in %s are in use and could not be removed. Close JazAI (or restart the computer) and run Uninstall again." % p.root)
+        if ctx.remove_data:
+            ctx.log("Your settings and Knowledge Library were kept.")
+        return
+    elif ctx.dry_run:
+        ctx.log("[dry run] would remove %s and the shortcuts" % p.root)
     else:
         ctx.log("JazAI program files removed.")
     if ctx.remove_data:
-        if ctx.yes or input("Type DELETE to also delete settings and the Knowledge Library: ").strip() == "DELETE":
-            if not ctx.dry_run:
-                shutil.rmtree(p.data, ignore_errors=True)
-            ctx.log("Your JazAI data was deleted.")
+        typed = "DELETE" if ctx.yes else ""
+        if not typed:
+            try:
+                typed = input("Type DELETE to also delete settings and the Knowledge Library: ").strip()
+            except EOFError:
+                pass
+        if typed != "DELETE":
+            ctx.log("Your JazAI data was kept.")
+        elif ctx.dry_run:
+            ctx.log("[dry run] would delete %s" % p.data)
+        else:
+            shutil.rmtree(p.data, ignore_errors=True)
+            if p.data.exists():
+                ctx.log("Some files in %s are in use and could not be deleted." % p.data)
+            else:
+                ctx.log("Your JazAI data was deleted.")
 
 
 # ---------------------------------------------------------------- menu and entry point
@@ -1112,14 +1323,17 @@ def menu(ctx):
         for number, (label, _) in enumerate(items, 1):
             print("  %d. %s" % (number, label))
         print("  0. Exit")
-        choice = input("Choose: ").strip()
+        try:
+            choice = input("Choose: ").strip()
+        except EOFError:
+            return
         if choice == "0":
             return
         if choice.isdigit() and 1 <= int(choice) <= len(items):
             try:
                 ACTIONS[items[int(choice) - 1][1]](ctx)
             except PROBLEMS as error:
-                ctx.log("\nProblem: %s" % error)
+                ctx.log("\nProblem: %s" % explain(error))
 
 
 def main(argv=None):
@@ -1144,7 +1358,7 @@ def main(argv=None):
         else:
             ACTIONS[args.action](ctx)
     except PROBLEMS as error:
-        ctx.log("\nProblem: %s" % error)
+        ctx.log("\nProblem: %s" % explain(error))
         return 1
     except KeyboardInterrupt:
         ctx.log("\nCancelled. Run setup again to continue; Repair can fix anything left half-done.")

@@ -1,6 +1,6 @@
 # Internet lookups
 
-*Held for 0.2. The reader, the Settings switch, the fetch log and typed or spoken lookups are in. The full browser pane comes later.*
+*The reader, the Settings switch, the fetch log and typed or spoken lookups are in. The full browser pane comes later.*
 
 JazAI can read a public web page, or ask Wikipedia, when you tell it to. It is **off until you turn it on** (Settings, Internet lookups) and it **never goes online by itself** to answer a normal question: your own sources (the Knowledge Library, later a Kiwix server on your computer) come first, and the internet is used only for a request like these:
 
@@ -9,7 +9,7 @@ JazAI can read a public web page, or ask Wikipedia, when you tell it to. It is *
 - "read example.com/page", "summarize https://example.org/article"
 - "save that to my library" keeps the last page you looked up, marked unverified (not under Observation Lock)
 
-The answer is the first part of the page's own text, cut at a sentence, followed by its address, the date it was read, its licence if known, and a reminder that it is unverified. The language model does not write or rewrite it, so a page cannot talk JazAI into anything. The first time you ask about a website other than English Wikipedia, JazAI asks. A page that sends you on to another site is refused until you ask for that site yourself.
+The answer is the first part of the page's own text, cut at a sentence, followed by its address, the date it was read, its licence if known, and a reminder that it is unverified. The language model does not write or rewrite it, so a page cannot talk JazAI into anything. The first time you ask about a website other than English Wikipedia, JazAI asks. If a page sends you on to another site you have not allowed, JazAI asks before going there.
 
 ## The rules
 

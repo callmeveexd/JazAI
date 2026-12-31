@@ -275,7 +275,7 @@ def recent(limit: int = 30) -> list:
         try:
             entry = json.loads(line)
             if entry["action"] == "home:action":
-                found.append("%s  %s  (%s)" % (entry["time"].replace("T", " "), entry["text"], entry["outcome"]))
+                found.append("%s  %s  (%s)" % (entry["time"].replace("T", " "), entry.get("text", "(words not recorded)"), entry["outcome"]))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
         if len(found) >= limit:

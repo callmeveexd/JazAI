@@ -113,6 +113,18 @@ def log(entry: dict) -> None:
         pass
 
 
+def log_command(action: str, text: str, outcome: str, words: bool) -> None:
+    """One line of the command log. With `words` False (Observation Lock) only the kind of action, the outcome and
+    the time are written: no text, no name of what was asked for, and no error message that could repeat either."""
+    if words:
+        log({"action": action, "text": text, "outcome": outcome})
+        return
+    kind = action.split(":")[0]
+    if kind in ("app", "folder", "site", "teardown"):       # what follows the colon is what you asked for
+        action = kind
+    log({"action": action, "outcome": outcome.split(":")[0]})
+
+
 # ------------------------------------------------------------ understanding text
 @dataclass
 class Action:

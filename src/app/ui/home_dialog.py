@@ -91,5 +91,9 @@ class HomeDialog(QDialog):
     def forget(self):
         if QMessageBox.question(self, "Forget Home Assistant?",
                                 "This removes the address, token and device list from JazAI.") == QMessageBox.Yes:
-            home.forget()
+            try:
+                home.forget()
+            except OSError as error:
+                QMessageBox.warning(self, "Home Assistant", "Could not remove it: %s" % error)
+                return
             self.accept()

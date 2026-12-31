@@ -83,7 +83,7 @@ class Window(unittest.TestCase):
 
         outer.asked = []
         for target, value in (
-                (chat_app.web_research_panel, ("ask_site_approval", lambda parent, host, url="": outer.asked.append(host) or answer)),
+                (chat_app.web_research_panel, ("ask_site_approval", lambda parent, host, url="", **k: outer.asked.append(host) or answer)),
                 (chat_app.commands, ("log", lambda entry: None)),
                 (chat_app.web_research, ("save_settings", lambda settings, path=None: None))):
             patcher = mock.patch.object(target, value[0], value[1])

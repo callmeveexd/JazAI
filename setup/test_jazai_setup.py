@@ -527,6 +527,296 @@ class WindowsProblemTests(Base):
             js.Context.log(ctx, "C:\\Users\\\u0418\u0432\u0430\u043d")
 
 
+class UpdateRollbackTests(Base):
+    """Update swaps the program folder before pip runs. If pip cannot finish, the version that worked comes back."""
+
+    def zip_with(self, version, requirements="x"):
+        archive = self.tmp / ("JazAI-%s.zip" % version)
+        with zipfile.ZipFile(archive, "w") as zf:
+            for name, body in {"src/app/ui/chat_app.py": version, "requirements.txt": requirements, "VERSION": version}.items():
+                zf.writestr("JazAI-%s/%s" % (version, name), body)
+        return archive
+
+    def installed(self, version="0.1.13"):
+        ctx = make_ctx(self.tmp)
+        js.install_app_from_zip(ctx, self.zip_with(version), self.tmp / "w0")
+        ctx.paths.previous.mkdir(parents=True, exist_ok=True)
+        (ctx.paths.previous / "keep").write_text("older")
+        ctx.paths.venv_python.parent.mkdir(parents=True)
+        ctx.paths.venv_python.write_text("works")
+        (ctx.paths.data / "config").mkdir(parents=True, exist_ok=True)
+        (ctx.paths.data / "config" / "memory.json").write_text("mine")
+        js.terms_record(ctx).write_text(js.json.dumps({"terms_version": 99}))
+        return ctx
+
+    def pin(self, ctx, version, requirements="x"):
+        archive = self.zip_with(version, requirements)
+        ctx.lock["app"] = {"repo": "r/r", "version": version, "url": archive.as_uri(),
+                           "file": "rb-%s-%d-%s.zip" % (version, os.getpid(), sha(archive.read_bytes())[:8]),
+                           "sha256": sha(archive.read_bytes())}
+
+    def run_update(self, ctx, pip=None, newest=None, imports=True, action=None):
+        ran = []
+
+        def run(ctx_, command, **kw):
+            if "pip" in command:
+                ran.append((ctx.paths.app / "VERSION").read_text())
+                if pip and len(ran) == 1:
+                    raise pip
+            return 0
+        others = ("step_system", "step_ollama", "step_model", "step_node", "step_voice", "step_shortcut", "step_verify")
+        with mock.patch.multiple(js, **{name: mock.DEFAULT for name in others}), mock.patch.object(js, "run", run), \
+                mock.patch.object(js, "latest_release_entry", return_value=newest), \
+                mock.patch.object(js, "packages_import", return_value=imports, create=True):
+            (action or js.update)(ctx)
+        return ran
+
+    def version(self, folder):
+        return (folder / "VERSION").read_text()
+
+    def assert_old_version_untouched(self, ctx):
+        self.assertEqual(self.version(ctx.paths.app), "0.1.13")
+        self.assertEqual((ctx.paths.previous / "keep").read_text(), "older")
+        self.assertFalse((ctx.paths.root / "app.swap").exists())
+        self.assertEqual((ctx.paths.data / "config" / "memory.json").read_text(), "mine")
+
+    def test_pip_failure_puts_the_old_version_back(self):
+        for error in (js.SetupError("Command failed (exit 1): pip"), KeyboardInterrupt()):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as folder:
+                self.tmp = Path(folder)
+                ctx = self.installed()
+                self.pin(ctx, "0.2.0")
+                with self.assertRaises(type(error)):
+                    self.run_update(ctx, pip=error)
+                self.assert_old_version_untouched(ctx)
+
+    def test_old_packages_are_reinstalled_when_the_list_had_changed(self):
+        ctx = self.installed()
+        self.pin(ctx, "0.2.0", requirements="y")
+        seen = []
+        real = js.run
+
+        def run(ctx_, command, **kw):
+            if "pip" in command:
+                seen.append(Path(command[-1]).read_text())
+                if len(seen) == 1:
+                    raise js.SetupError("pip failed")
+        others = ("step_system", "step_ollama", "step_model", "step_node", "step_voice", "step_shortcut", "step_verify")
+        with mock.patch.multiple(js, **{name: mock.DEFAULT for name in others}), mock.patch.object(js, "run", run), \
+                mock.patch.object(js, "latest_release_entry", return_value=None), self.assertRaises(js.SetupError):
+            js.update(ctx)
+        self.assertEqual(seen, ["y", "x"])
+
+    def test_new_version_that_does_not_import_is_taken_back(self):
+        ctx = self.installed()
+        self.pin(ctx, "0.2.0")
+        with self.assertRaisesRegex(js.SetupError, "does not start"):
+            self.run_update(ctx, imports=False)
+        self.assert_old_version_untouched(ctx)
+
+    def test_a_rollback_waits_while_the_new_version_is_open(self):
+        ctx = self.installed()
+        self.pin(ctx, "0.2.0")
+        name = "JazAI-" + hashlib.sha256(str(ctx.paths.data).lower().encode("utf-8")).hexdigest()[:16]
+        real = js.roll_back_app
+
+        def roll(ctx_):
+            with mock.patch.object(js, "open_pipes", lambda: [name]):
+                real(ctx_)
+        with mock.patch.object(js, "roll_back_app", roll), self.assertRaisesRegex(js.SetupError, "pip failed"):
+            self.run_update(ctx, pip=js.SetupError("pip failed"))
+        self.assertEqual(self.version(ctx.paths.app), "0.2.0")
+        self.assertTrue(js.swap_pending(ctx))       # still there to go back to on the next run
+        with self.assertRaises(js.SetupError):
+            self.run_update(ctx, pip=js.SetupError("pip failed"))
+        self.assert_old_version_untouched(ctx)
+
+    def test_a_good_update_keeps_the_old_version_to_go_back_to(self):
+        ctx = self.installed()
+        self.pin(ctx, "0.2.0")
+        self.run_update(ctx)
+        self.assertEqual((self.version(ctx.paths.app), self.version(ctx.paths.previous)), ("0.2.0", "0.1.13"))
+        self.assertFalse((ctx.paths.root / "app.swap").exists())
+        self.assertEqual((ctx.paths.data / "config" / "memory.json").read_text(), "mine")
+
+    def test_update_cut_off_during_pip_can_still_go_back(self):
+        """The computer loses power while pip runs: the next run must not throw the good version away."""
+        ctx = self.installed()
+        self.pin(ctx, "0.2.0")
+        ctx.hold_app = True
+        with mock.patch.object(js, "latest_release_entry", return_value=None):
+            ctx.refresh_app = True
+            js.step_app(ctx)
+        ctx.hold_app = ctx.refresh_app = False
+        with self.assertRaises(js.SetupError):
+            self.run_update(ctx, pip=js.SetupError("pip failed"))
+        self.assert_old_version_untouched(ctx)
+
+    def test_update_never_goes_back_a_version(self):
+        """A locally built or withdrawn release: GitHub's newest is older than what is installed."""
+        ctx = self.installed("0.2.0")
+        self.pin(ctx, "0.1.13")
+        older = dict(ctx.lock["app"])
+        self.run_update(ctx, newest=older)
+        self.assertEqual(self.version(ctx.paths.app), "0.2.0")
+
+    def test_setup_newer_than_the_published_release_wins(self):
+        ctx = self.installed("0.1.12")
+        self.pin(ctx, "0.1.13")
+        older = dict(ctx.lock["app"])
+        self.pin(ctx, "0.2.0")
+        self.run_update(ctx, newest=older)
+        self.assertEqual(self.version(ctx.paths.app), "0.2.0")
+
+
+class FailedStepTests(Base):
+    def test_full_disk_during_download_is_named_and_leaves_no_partial_file(self):
+        ctx = make_ctx(self.tmp)
+        name = "full-%d.bin" % os.getpid()
+        source = self.tmp / "s"
+        source.write_bytes(b"data")
+        entry = {"file": name, "url": source.as_uri(), "sha256": sha(b"data")}
+        real = open
+
+        def full(path, mode="r", *a, **kw):
+            handle = real(path, mode, *a, **kw)
+            if str(path).endswith(".part"):
+                handle.write = mock.Mock(side_effect=OSError(28, "No space left on device"))
+            return handle
+        with mock.patch("builtins.open", full), self.assertRaisesRegex(js.SetupError, "disk is full"):
+            js.fetch(ctx, entry)
+        self.assertFalse((Path(tempfile.gettempdir()) / "JazAI-Setup" / (name + ".part")).exists())
+
+    def test_full_disk_while_copying_the_app_leaves_nothing_behind(self):
+        ctx = make_ctx(self.tmp)
+        archive = self.tmp / "a.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("J/src/app/ui/chat_app.py", "x")
+            zf.writestr("J/requirements.txt", "x")
+
+        def full(source, target, **kw):
+            Path(target).mkdir(parents=True)
+            raise shutil.Error([("a", "b", "[Errno 28] No space left on device")])
+        with mock.patch.object(js.shutil, "copytree", full), self.assertRaises(OSError):
+            js.install_app_from_zip(ctx, archive, self.tmp / "w")
+        self.assertFalse((ctx.paths.root / "app.new").exists())
+        self.assertIn("disk is full", js.explain(shutil.Error([("a", "b", "[Errno 28] No space left on device")])))
+
+    def test_environment_without_pip_is_made_again(self):
+        ctx = make_ctx(self.tmp)
+        ctx.paths.venv_python.parent.mkdir(parents=True)
+        ctx.paths.venv_python.write_text("interrupted")
+        with mock.patch.object(js, "run") as run:
+            js.build_venv(ctx)
+        self.assertEqual(run.call_args_list[0].args[1][1:3], ["-m", "venv"])
+
+    def test_shortcut_that_windows_refuses_does_not_fail_the_install(self):
+        ctx = make_ctx(self.tmp)
+
+        def refused(ctx_, command, check=True, **kw):
+            if check:
+                raise js.SetupError("Command failed (exit 1): powershell")
+            return 1
+        with mock.patch.object(js, "os") as fake, mock.patch.object(js, "run", refused), \
+                mock.patch.object(js, "desktop_folder", return_value=self.tmp), mock.patch.object(js, "install_setup_tools") as tools:
+            fake.name = "nt"
+            js.step_shortcut(ctx)
+        tools.assert_called_once()
+
+
+class SafeDataTests(Base):
+    def open_jazai(self, ctx):
+        name = "JazAI-" + hashlib.sha256(str(ctx.paths.data).lower().encode("utf-8")).hexdigest()[:16]
+        return mock.patch.object(js, "open_pipes", lambda: [name])
+
+    def test_uninstall_leaves_an_open_jazai_alone(self):
+        ctx = make_ctx(self.tmp, remove_data=True)
+        ctx.paths.root.mkdir(parents=True)
+        (ctx.paths.root / "f").write_text("x")
+        ctx.paths.data.mkdir(parents=True)
+        (ctx.paths.data / "keep").write_text("mine")
+        with self.open_jazai(ctx), mock.patch.object(js, "desktop_folder", return_value=self.tmp):
+            with self.assertRaisesRegex(js.SetupError, "JazAI is open"):
+                js.uninstall(ctx)
+        self.assertTrue((ctx.paths.root / "f").exists() and (ctx.paths.data / "keep").exists())
+
+    def test_data_is_kept_when_program_files_could_not_be_removed(self):
+        ctx = make_ctx(self.tmp, remove_data=True)
+        ctx.paths.root.mkdir(parents=True)
+        ctx.paths.data.mkdir(parents=True)
+        (ctx.paths.data / "keep").write_text("mine")
+        real = shutil.rmtree
+        with mock.patch.object(js, "desktop_folder", return_value=self.tmp), mock.patch.object(js.time, "sleep"), \
+                mock.patch.object(js.shutil, "rmtree", lambda path, **kw: None if path == ctx.paths.root else real(path, **kw)):
+            js.uninstall(ctx)
+        self.assertTrue((ctx.paths.data / "keep").exists())
+
+    def test_no_answer_to_delete_keeps_the_data(self):
+        ctx = make_ctx(self.tmp, yes=False, remove_data=True)
+        ctx.ask = lambda *a, **k: True
+        ctx.paths.data.mkdir(parents=True)
+        with mock.patch.object(js, "desktop_folder", return_value=self.tmp), mock.patch("builtins.input", side_effect=EOFError):
+            js.uninstall(ctx)
+        self.assertTrue(ctx.paths.data.exists())
+
+    def knowledge(self, ctx):
+        kb = ctx.paths.data / "data" / "knowledge"
+        kb.mkdir(parents=True, exist_ok=True)
+        return kb
+
+    def test_restore_leaves_an_open_jazai_alone(self):
+        ctx = make_ctx(self.tmp)
+        (self.knowledge(ctx) / "knowledge.sqlite3").write_bytes(b"one")
+        archive = js.backup(ctx)
+        (self.knowledge(ctx) / "knowledge.sqlite3").write_bytes(b"two")
+        with self.open_jazai(ctx), self.assertRaisesRegex(js.SetupError, "JazAI is open"):
+            js.restore(ctx, archive)
+        self.assertEqual((self.knowledge(ctx) / "knowledge.sqlite3").read_bytes(), b"two")
+
+    def test_restore_drops_a_crashed_sessions_journal(self):
+        ctx = make_ctx(self.tmp)
+        db = self.knowledge(ctx) / "knowledge.sqlite3"
+        db.write_bytes(b"one")
+        archive = js.backup(ctx)
+        wal = db.with_name(db.name + "-wal")
+        wal.write_bytes(b"newer pages that do not belong to the restored file")
+        js.restore(ctx, archive)
+        self.assertFalse(wal.exists())
+
+    def test_restore_takes_only_settings_and_knowledge(self):
+        ctx = make_ctx(self.tmp)
+        archive = self.tmp / "x.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("config/model.json", "new")
+            zf.writestr("voice/venv/evil.py", "x")
+        js.restore(ctx, archive)
+        self.assertEqual((ctx.paths.data / "config" / "model.json").read_text(), "new")
+        self.assertFalse((ctx.paths.data / "voice").exists())
+        other = self.tmp / "o.zip"
+        with zipfile.ZipFile(other, "w") as zf:
+            zf.writestr("holiday.jpg", "x")
+        with self.assertRaisesRegex(js.SetupError, "not a JazAI backup"):
+            js.restore(ctx, other)
+
+    def test_a_backup_that_fails_is_not_left_to_be_restored(self):
+        ctx = make_ctx(self.tmp)
+        (self.knowledge(ctx) / "knowledge.sqlite3").write_bytes(b"one")
+        with mock.patch.object(js.zipfile.ZipFile, "write", side_effect=OSError(28, "No space left on device")):
+            with self.assertRaises(OSError):
+                js.backup(ctx)
+        self.assertEqual(list(ctx.paths.backups.iterdir()), [])
+
+    def test_a_dry_run_never_stops_at_a_question(self):
+        ctx = make_ctx(self.tmp, yes=False, dry_run=True)
+        with mock.patch("builtins.input", side_effect=AssertionError("asked")):
+            self.assertTrue(ctx.ask("Download model?"))
+
+    def test_the_menu_ends_when_there_is_no_more_input(self):
+        ctx = make_ctx(self.tmp)
+        with mock.patch("builtins.input", side_effect=EOFError), mock.patch("builtins.print"):
+            js.menu(ctx)
+
+
 class LockTests(unittest.TestCase):
     def test_shipped_lock_is_valid(self):
         lock = js.load_lock()

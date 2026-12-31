@@ -1,13 +1,13 @@
 # Kiwix server (local)
 
-*Held for 0.2. First piece: the client. Nothing here is switched on yet.*
+*First piece: the client. Nothing in the app uses it yet.*
 
 The Knowledge Library imports only the first 1,000 articles of a `.zim` file. The Kiwix
 server, `kiwix-serve`, opens the **whole** archive, has its own full-text index and
 answers in milliseconds. JazAI can ask it directly instead of copying articles in.
 
 `kiwix-serve` is a separate program from the Kiwix project (GPL). JazAI does not include
-it. It is offered as an optional part of setup later in 0.2, never installed without your
+it. It is offered as an optional part of setup in a later version, never installed without your
 yes, and JazAI never downloads a `.zim` archive on its own.
 
 ## What the client does

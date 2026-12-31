@@ -41,7 +41,9 @@ from app.core.model_settings import load_model
 from app.core import local_traffic
 from app.core import voice_client
 from app.core import commands
+from app.core import terms
 from app.core import updater
+from app.ui import terms_dialog
 from app.core import persona
 from app.core import companion
 from app.ui import companion_network_panel
@@ -353,6 +355,18 @@ class FunctionWorker(QThread):
             self.failed.emit(str(error))
 
 
+def from_device(window):
+    """The line an approval box ends with when a companion device sent the request."""
+    if getattr(window, "companion_asking", None) is None:
+        return ""
+    return "\n\n" + ui_text.t(web_research_panel.FROM_DEVICE)
+
+
+def saving_allowed(window):
+    """False under Observation Lock, and whenever that cannot be told."""
+    return bool(getattr(getattr(window, "engine", None), "observation_enabled", False))
+
+
 class JazAIWindow(QMainWindow):
     companion_request = Signal(str, object)
     task_result = Signal(object, object)        # (what to call, its argument): from a task's thread to the window's
@@ -602,12 +616,19 @@ class JazAIWindow(QMainWindow):
         self.late_refresh_timer.setInterval(45000)
         self.late_refresh_timer.timeout.connect(self.refresh_brain_late)
 
+    def send_beside_draft(self, text):
+        """Send words spoken, or typed somewhere else, without losing what is half typed in the chat box."""
+        draft = self.chat_input.text()
+        self.chat_input.setText(text)
+        self.send_message()
+        if not self.chat_input.text():          # sent; words that could not be sent stay in the box instead
+            self.chat_input.setText(draft)
+
     def brain_submit(self, text):
         """False: not sent, so the Brain page keeps what was typed."""
         if self.answering():
             return False
-        self.chat_input.setText(text)
-        self.send_message()
+        self.send_beside_draft(text)
         return True
 
     def brain_retain(self, bank_id, content, context, tags):
@@ -1254,8 +1275,7 @@ class JazAIWindow(QMainWindow):
             self.sprite_window.quick.input.setText(text)       # nothing typed is thrown away
             self.sprite_window.quick.set_reply("Still working on your last message...")
             return
-        self.chat_input.setText(text)
-        self.send_message()
+        self.send_beside_draft(text)
 
     def restore_sprite(self):
         if sprite_config.load_settings()["open"]:
@@ -1389,8 +1409,7 @@ class JazAIWindow(QMainWindow):
         if not text:
             self.set_hud("ready")
             return
-        self.chat_input.setText(text)
-        self.send_message()
+        self.send_beside_draft(text)
 
     def voice_failed(self, error):
         self.voice_listening = False
@@ -1529,7 +1548,7 @@ class JazAIWindow(QMainWindow):
             except (OSError, ValueError) as error:
                 reply = "I could not save the note: " + str(error)
                 outcome = "failed: " + str(error)
-        commands.log({"action": "obsidian:write", "text": message, "outcome": outcome})
+        commands.log_command("obsidian:write", message, outcome, words=saving_allowed(self))
         keep = getattr(self, "last_answer", "")      # "Saved to..." is not what "save that" means next time
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
@@ -1569,7 +1588,7 @@ class JazAIWindow(QMainWindow):
 
         if action.kind == "unknown":
             reply = action.message
-            commands.log({"action": label, "text": message, "outcome": "not understood"})
+            commands.log_command(label, message, "not understood", words=saving_allowed(self))
         else:
             approved = commands.load_approved()
             allowed = True
@@ -1578,7 +1597,8 @@ class JazAIWindow(QMainWindow):
                     self,
                     "Allow this action?",
                     "JazAI wants to " + action.description + ".\n\n"
-                    "If you choose Yes, JazAI remembers this action and will run it next time without asking.",
+                    "If you choose Yes, JazAI remembers this action and will run it next time without asking."
+                    + from_device(self),
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No,
                 )
@@ -1589,17 +1609,17 @@ class JazAIWindow(QMainWindow):
                     allowed = False
             if not allowed:
                 reply = "Okay, I will not do that."
-                commands.log({"action": label, "text": message, "outcome": "declined"})
+                commands.log_command(label, message, "declined", words=saving_allowed(self))
             else:
                 try:
                     reply = commands.execute(action)
                     if action.kind == "timer":
                         seconds = action.seconds
                         QTimer.singleShot(seconds * 1000, lambda s=seconds: self.timer_done(s))
-                    commands.log({"action": label, "text": message, "outcome": "ran"})
+                    commands.log_command(label, message, "ran", words=saving_allowed(self))
                 except Exception as error:
                     reply = "I could not do that: " + str(error)
-                    commands.log({"action": label, "text": message, "outcome": "failed: " + str(error)})
+                    commands.log_command(label, message, "failed: " + str(error), words=saving_allowed(self))
 
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
@@ -1628,7 +1648,8 @@ class JazAIWindow(QMainWindow):
                     self, "Allow this action?",
                     "JazAI wants to read the public web page " + url + " to see how it is built.\n\n"
                     "It downloads that one page (never runs its scripts or signs in) and only from the public internet. "
-                    "If you choose Yes, JazAI remembers this website and will look at it next time without asking.",
+                    "If you choose Yes, JazAI remembers this website and will look at it next time without asking."
+                    + from_device(self),
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
                 if answer == QMessageBox.Yes:
                     approved.add(key)
@@ -1637,13 +1658,13 @@ class JazAIWindow(QMainWindow):
                     allowed = False
             if not allowed:
                 reply = "Okay, I will not open that website."
-                commands.log({"action": key, "text": message, "outcome": "declined"})
+                commands.log_command(key, message, "declined", words=saving_allowed(self))
             else:
                 self.teardown_busy, self.teardown_silent = True, self.silent_next_reply
                 self.teardown_asked = getattr(self, "companion_asking", None)     # a device gets the result, not "Looking"
                 if self.teardown_asked is not None:
                     self.companion_asking = None
-                commands.log({"action": key, "text": message, "outcome": "started"})
+                commands.log_command(key, message, "started", words=saving_allowed(self))
                 self.set_hud("thinking")
                 self.run_voice_task(lambda _progress: teardown.teardown(url), self.teardown_done, self.teardown_failed)
                 reply = "Looking at " + host + "..."
@@ -1682,7 +1703,7 @@ class JazAIWindow(QMainWindow):
         except Exception as error:
             reply = "I could not do that: " + str(error)
             outcome = "failed: " + str(error)
-        commands.log({"action": "reminder:" + request.kind, "text": message, "outcome": outcome})
+        commands.log_command("reminder:" + request.kind, message, outcome, words=saving_allowed(self))
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
         self.speak_reply(reply)
@@ -1694,9 +1715,10 @@ class JazAIWindow(QMainWindow):
         asked, self.companion_asking = self.companion_asking, None
         silent, self.silent_next_reply = self.silent_next_reply, False
         self.last_command_reply = ""
+        unlocked = saving_allowed(self)
 
         def answer(reply, outcome="ran"):
-            commands.log({"action": "calendar:" + question.kind, "text": message, "outcome": outcome})
+            commands.log_command("calendar:" + question.kind, message, outcome, words=unlocked and saving_allowed(self))
             self.last_command_reply = reply
             self.say("JazAI", "#8fd694", reply)
             self.hud.say(reply)
@@ -1730,7 +1752,7 @@ class JazAIWindow(QMainWindow):
                 continue
             self.announced_reminders.add(item["id"])
             text = reminders.alert_text(item, now)
-            commands.log({"action": "reminder:alert", "text": item["text"], "outcome": "announced"})
+            commands.log_command("reminder:alert", item["text"], "announced", words=saving_allowed(self))
             if self.companion_server is not None:
                 self.companion_server.alert(item["text"])
             self.say("JazAI", "#8fd694", text)
@@ -1777,9 +1799,10 @@ class JazAIWindow(QMainWindow):
         asked, self.companion_asking = self.companion_asking, None
         silent, self.silent_next_reply = self.silent_next_reply, False
         self.last_command_reply = ""
+        unlocked = saving_allowed(self)
 
         def reply_with(text, outcome="ran"):
-            commands.log({"action": "home:action", "text": message, "outcome": outcome})
+            commands.log_command("home:action", message, outcome, words=unlocked and saving_allowed(self))
             self.last_command_reply = text
             self.say("JazAI", "#8fd694", text)
             self.hud.say(text.split("\n")[0])
@@ -1846,9 +1869,10 @@ class JazAIWindow(QMainWindow):
         asked, self.companion_asking = self.companion_asking, None
         silent, self.silent_next_reply = self.silent_next_reply, False
         self.last_command_reply = ""
+        unlocked = saving_allowed(self)
 
         def reply_with(text, outcome="ran"):
-            commands.log({"action": "home:" + request[0], "text": message, "outcome": outcome})
+            commands.log_command("home:" + request[0], message, outcome, words=unlocked and saving_allowed(self))
             self.last_command_reply = text
             self.say("JazAI", "#8fd694", text)
             self.hud.say(text.split("\n")[0])
@@ -1890,7 +1914,8 @@ class JazAIWindow(QMainWindow):
                     continue
                 if len(fetcher.settings.get("approved_hosts", [])) >= web_research.MAX_APPROVED:
                     reply = "I already have a long list of approved websites. Forget some in Settings first."
-                elif web_research_panel.ask_site_approval(self, host, request.query):
+                elif web_research_panel.ask_site_approval(self, host, request.query,
+                                                         device=getattr(self, "companion_asking", None) is not None):
                     fetcher.settings.setdefault("approved_hosts", []).append(host)
                     web_research.save_settings(fetcher.settings)
                 else:
@@ -1898,7 +1923,7 @@ class JazAIWindow(QMainWindow):
                 break
             if reply is None:
                 self.web_busy = True
-                commands.log({"action": "web:" + request.kind, "text": message, "outcome": "started"})
+                commands.log_command("web:" + request.kind, message, "started", words=saving_allowed(self))
                 self.set_hud("thinking")
                 asked = getattr(self, "companion_asking", None)
                 if asked is not None:
@@ -1915,7 +1940,7 @@ class JazAIWindow(QMainWindow):
             host = outcome.needs_host
             # A page that redirects elsewhere: ask here, on the window's thread, then read it again.
             if host and tries < web_research.MAX_REDIRECTS and len(fetcher.settings.get("approved_hosts", [])) < web_research.MAX_APPROVED \
-                    and web_research_panel.ask_site_approval(self, host, request.query):
+                    and web_research_panel.ask_site_approval(self, host, request.query, device=asked is not None):
                 fetcher.settings.setdefault("approved_hosts", []).append(host)
                 web_research.save_settings(fetcher.settings)
                 JazAIWindow.start_web_lookup(self, request, fetcher, asked, tries + 1)
@@ -2003,7 +2028,11 @@ class JazAIWindow(QMainWindow):
             QMessageBox.warning(self, "Could not open the list", str(error))
 
     def forget_command_approvals(self):
-        commands.save_approved(set())
+        try:
+            commands.save_approved(set())
+        except OSError as error:
+            QMessageBox.warning(self, "Approvals not cleared", str(error))
+            return
         QMessageBox.information(self, "Approvals cleared", "JazAI will ask again before running each action.")
 
     # ---- updates ----
@@ -2052,6 +2081,8 @@ class JazAIWindow(QMainWindow):
     def set_update_buttons(self, enabled):
         for button in (self.update_banner_button, self.update_now_button, self.rollback_button, self.check_update_button):
             button.setEnabled(enabled)
+        if enabled:
+            self.rollback_button.setEnabled(updater.previous_available())
 
     def start_update(self):
         release = self.update_release
@@ -2070,13 +2101,28 @@ class JazAIWindow(QMainWindow):
         self.set_update_buttons(False)
         self.set_update_status("Downloading JazAI " + release.version + "...")
         worker = self.run_voice_task(
-            lambda progress: updater.stage_update(release, progress=progress) and True,
+            lambda progress: updater.stage_update(release, progress=progress),
             self.update_staged,
             self.update_failed,
         )
         worker.progress.connect(self.set_update_status)
 
-    def update_staged(self, _ok):
+    def update_staged(self, staging):
+        try:
+            text = terms.to_agree(staging)          # the new version's terms, before anything is changed
+            if text is not None:
+                note = ("These are the terms of the new version. JazAI is updated only if you agree. "
+                        "If you decline, you keep the version you have.")
+                if terms_dialog.TermsDialog(text, note, self).exec() != terms_dialog.TermsDialog.DialogCode.Accepted:
+                    shutil.rmtree(staging, ignore_errors=True)
+                    self.set_update_buttons(True)
+                    self.set_update_status("You did not agree to the terms, so JazAI was not updated.")
+                    return
+                terms.record(text, "app update")
+        except (OSError, ValueError) as error:
+            shutil.rmtree(staging, ignore_errors=True)
+            self.update_failed("The new version's terms of use could not be read (%s)." % error)
+            return
         self.set_update_status("Restarting to finish the update...")
         try:
             updater.launch_swap("apply")
@@ -2612,6 +2658,40 @@ def leave_app_folder():
         print("Could not change to the data folder:", error)
 
 
+def agree_to_terms(opened):
+    """The installed copy asks when its terms have no yes yet: JazAI 0.1.13's updater installs a new version without
+    asking. False means JazAI must not start: you declined, or you are going back to the previous version."""
+    if not updater.installed_layout():
+        return True
+    try:
+        text = terms.to_agree(updater.app_root())
+    except (OSError, ValueError) as error:
+        print("The terms of use could not be read:", error)
+        return True
+    if text is None:
+        return True
+    can_go_back = updater.previous_available()
+    note = ("JazAI was updated. To use this version you need to agree to its terms of use. If you decline, JazAI "
+            "closes. Your memory, settings and models are not touched.")
+    if can_go_back:
+        note += " You can also go back to the version you had before."
+    dialog = terms_dialog.TermsDialog(text, note, can_go_back=can_go_back)
+    opened.append(dialog)
+    try:
+        answer = dialog.exec()
+    finally:
+        opened.remove(dialog)
+    if answer == terms_dialog.TermsDialog.DialogCode.Accepted:
+        terms.record(text, "app start")
+        return True
+    if answer == terms_dialog.ROLLBACK:
+        try:
+            updater.launch_swap("rollback")
+        except Exception as error:
+            QMessageBox.warning(None, "JazAI", "Could not go back to the previous version: %s" % error)
+    return False
+
+
 def main():
     # While another thread works out the brain map, every drawing step waits this long for its turn. With Python's
     # usual 5 ms, one repaint took up to 0.8 s with 300 memories and 2.7 s with 1000.
@@ -2627,6 +2707,9 @@ def main():
         QMessageBox.warning(None, "JazAI wording", problem)
     opened = []
     server = listen_for_second_start(name, lambda: opened[0] if opened else None)
+    if not agree_to_terms(opened):      # before any service is started
+        server.close()
+        return
     try:
         window = JazAIWindow(start_services=start_required_services)
     except Exception as error:          # there is no console to show it on

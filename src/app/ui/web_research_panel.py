@@ -18,6 +18,7 @@ EXPLAIN = (
     "everything it fetched below. What it reads is saved only if you say \"save that to my library\", and then it is "
     "marked unverified."
 )
+FROM_DEVICE = "This was asked from a companion device."
 TURN_ON_TEXT = (
     "Turn on internet lookups?\n\nJazAI will contact the internet only when you ask it to look something up. "
     "The words you ask about (for Wikipedia) or the page address you give are sent to that website, like opening it in a "
@@ -25,14 +26,15 @@ TURN_ON_TEXT = (
 )
 
 
-def ask_site_approval(parent, host: str, url: str = "") -> bool:
+def ask_site_approval(parent, host: str, url: str = "", device: bool = False) -> bool:
     """The first-time question for a website. Call it on the window's own thread, before the lookup starts."""
-    answer = QMessageBox.question(
-        parent, "Allow this website?",
+    question = (
         "JazAI wants to read a page on %s%s.\n\nIt downloads that one page (never runs its scripts or signs in) and only "
         "from the public internet. If you choose Yes, JazAI remembers this website and will read it next time without "
-        "asking. You can forget approved websites in Settings." % (host, (" (" + url + ")") if url else ""),
-        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        "asking. You can forget approved websites in Settings." % (host, (" (" + url + ")") if url else ""))
+    if device:
+        question += "\n\n" + FROM_DEVICE
+    answer = QMessageBox.question(parent, "Allow this website?", question, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
     return answer == QMessageBox.Yes
 
 
