@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to JazAI",
+        "description": "On the PC, open JazAI Settings > Companion, turn on the companion link and tick Allow devices on my network. Enter the PC's address.",
+        "data": { "host": "PC address", "port": "Port" }
+      }
+    },
+    "progress": {
+      "pair": "Type the code **{code}** into JazAI, Settings > Companion, and press Pair."
+    },
+    "error": {
+      "cannot_connect": "No JazAI companion link answered there.",
+      "not_paired": "Pairing did not finish. Try again."
+    },
+    "abort": {
+      "already_configured": "This JazAI is already set up.",
+      "reauth_successful": "Paired again."
+    }
+  }
+}

@@ -6,6 +6,8 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+- Home Assistant integration: Assist can talk to JazAI over the companion link (see home-assistant/README.md).
+
 - **Control your home, with your permission.** Tick devices under Settings > Home > What JazAI may control. JazAI asks the first time, and every time for locks, alarms, doors, heating and cooling. See `docs/home.md`.
 - **Ask about your home.** Settings > Home connects JazAI to Home Assistant, read only: "is the front door closed", "are any lights on", "home status". Only the devices you tick are mentioned. See `docs/home.md`.
 - **Save notes to Obsidian.** "Make a note: ..." or "save that to Obsidian" creates a new file in one folder of your vault (`JazAI` unless you choose another). JazAI asks the first time and never edits or deletes anything in the vault.

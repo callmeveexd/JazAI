@@ -1,0 +1,13 @@
+{
+  "domain": "jazai",
+  "name": "JazAI",
+  "codeowners": ["@callmeveexd"],
+  "config_flow": true,
+  "dependencies": ["conversation"],
+  "documentation": "https://github.com/callmeveexd/JazAI",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/callmeveexd/JazAI/issues",
+  "requirements": [],
+  "version": "0.2.0"
+}
