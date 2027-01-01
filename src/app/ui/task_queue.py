@@ -19,6 +19,8 @@ class TaskQueue(QObject):
         self.waiting = []
         self.total = self.number = self.quiet = 0
         self.before = []
+        self.download = None                    # a download that was already running is not a task to wait for
+        self.handled = False
         self.last = ""
         self.generation = 0
         self.timer = QTimer(self)
@@ -42,7 +44,10 @@ class TaskQueue(QObject):
         window.say("JazAI", "#8fd694", text)
         if not self.active():
             self.timer.start()
-            self._next()
+            self.handled = False
+            self.before, self.download = list(window.voice_workers), getattr(window, "zim_stop", None)
+            if not any(getattr(window, name, None) for name in _BUSY if name != "zim_stop"):
+                self._next()                    # otherwise the timer starts it when that work has ended
 
     def stop(self) -> int:
         left = len(self.waiting)
@@ -60,14 +65,15 @@ class TaskQueue(QObject):
         task = self.waiting.pop(0)
         self.number += 1
         self.quiet = 0
-        self.before = list(window.voice_workers)
+        self.before, self.download = list(window.voice_workers), getattr(window, "zim_stop", None)
+        self.handled = False
         page = window.pages.currentIndex()
         window.say("JazAI", "#8fd694", "Task %d of %d: %s" % (self.number, self.total, task))
         window.listing_tasks = True
         try:
             handled = window.try_command(task_list.tidy(task))
             if handled:
-                self.last = getattr(window, "last_command_reply", "")
+                self.handled = True
             elif task_list.writes(task):
                 self._write(task)
             else:
@@ -103,10 +109,16 @@ class TaskQueue(QObject):
     def _busy(self) -> bool:
         window = self.window
         return (QApplication.activeModalWidget() is not None or window.answering()
-                or any(getattr(window, name, None) for name in _BUSY)
+                or any(getattr(window, name, None) for name in _BUSY if name != "zim_stop")
+                or getattr(window, "zim_stop", None) not in (None, self.download)
                 or any(worker not in self.before for worker in window.voice_workers))
 
     def _check(self):
+        if self.window.closing:
+            self.stop()
+            return
         self.quiet = 0 if self._busy() else self.quiet + 1
         if self.quiet >= 3:                     # quiet for a moment: a follow-up question box has had time to open
+            if self.handled:                    # read only now: a search or a calendar answers after it has started
+                self.last = self.window.last_command_reply
             self._next()

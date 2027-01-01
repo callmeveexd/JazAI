@@ -18,6 +18,7 @@ _PATTERNS = [
     ("guide", r"(?:put together|make|write|create|give me)(?: me)? (?:a |an )?(?P<q>(?:[\w'-]+ ){1,4}guide(?: (?:on|to|for|about) .+)?)"),
     ("howto", r"how (?:do (?:i|you|we) |to |can i )(?P<q>(?:start|light|build|make|put together|treat|purify|filter|tie|cook|fix|repair|disassemble|solder|unclog|survive|find|splint|grow|preserve) (?!.*\b(?:you|your|jazai)\b).+)"),
     ("guide", r"(?:search|check) (?:my |the )?(?:zim(?: files?| archives?)?|library|offline files) (?:for|about) (?P<q>.+)"),
+    ("guide", r"(?:search|look through)(?: for)? (?:my |the )?(?!(?:my|the|our|your|some|all|any) guides)(?P<q>(?:(?!for\b)[\w'-]+ ){1,3}?)guides"),
 ]
 
 
@@ -30,7 +31,11 @@ _FROM = r"%s (?P<pre>%s{1,4}?) from kiwix" % (_VERB, _WORDS)
 _WIKIS = (r"%s(?: (?P<pre>%s{1,4}?))?(?: kiwix)? (?:wikis?|zims|zim (?:files|archives))"
           r"(?: (?:for|about|on|of) (?P<post>%s{1,5}?))?(?: (?:in )?(?P<lang>%s))?(?: (?:from|on) kiwix)?"
           % (_VERB, _WORDS, _WORDS, _LANG))
+_KIWIX = r"%s (?P<pre>%s{1,4}?) kiwix(?: files?| archives?| pages?)?" % (_VERB, _WORDS)    # "grab first aid kiwix"
 _ANY = r"%s (?P<pre>%s{1,5}?)" % (_VERB, _WORDS)        # only after "use kiwix to"
+# All of Wikipedia to keep, not one article: "download wikipedia offline", "get wikipedia in spanish".
+_WHOLE = (r"%s (?:the )?(?P<a>offline )?wikipedia(?P<b> (?:for )?offline(?: use| reading)?)?(?: in (?P<lang>%s))?"
+          % (_VERB, _LANG))
 _USE_KIWIX = r"(?:i (?:want|need) (?:you )?to )?(?:use|using|open)(?: the)? kiwix(?: catalog)?(?: (?:to|and))+ "
 _LEARNED = re.compile(
     r"what (?:wikis?|zims?|zim files|archives) (?:do (?:i|you) have|have (?:i|you) (?:got|downloaded|saved))"
@@ -39,7 +44,7 @@ _LEARNED = re.compile(
     r"|what(?:'s| is| do (?:i|you) have) in (?:my |the |your )?(?:knowledge )?library")
 _PICK = re.compile(r"(?:download|grab|get) (?:(?:numbers?|#) ?)?"
                    r"(?P<n>all(?: of (?:them|those))?|\d{1,2}(?: ?(?:-|to|through|and|&)? ?\d{1,2})*)")
-_EMPTY = {"a", "an", "the", "my", "that", "it", "this", "latest", "another", "new", "kiwix", "zim", "some", "one"}
+_EMPTY = {"a", "an", "the", "my", "that", "it", "this", "latest", "another", "new", "kiwix", "zim", "some", "one", "offline", "good"}
 _NOT_A_TOPIC = {"make", "making", "build", "rid", "of", "script", "folder", "guide", "how", "open", "ending", "and", "all",
                 "files", "extracts", "delete", "remove"}
 
@@ -80,7 +85,11 @@ def catalog_request(t: str):
     prefix = re.match(_USE_KIWIX, t)
     if prefix:
         t = t[prefix.end():]
+    whole = re.fullmatch(_WHOLE, t)
+    if whole and any(whole.groupdict().values()):
+        return "wikipedia" + (" " + whole["lang"] if whole["lang"] else "")
     match = re.fullmatch(_ZIM, t) or re.fullmatch(_WIKIS, t) or re.fullmatch(_FROM, t) \
+        or re.fullmatch(_KIWIX, t) \
         or (prefix and re.fullmatch(_ANY, t))
     if not match:
         return None

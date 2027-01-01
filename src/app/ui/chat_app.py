@@ -353,6 +353,15 @@ def saving_allowed(window):
     return bool(getattr(getattr(window, "engine", None), "observation_enabled", False))
 
 
+def save_obsidian_settings(window, settings):
+    try:
+        obsidian.save_settings(settings)
+        return True
+    except OSError as error:
+        QMessageBox.warning(window, "Obsidian", "The vault settings could not be saved: %s" % error)
+        return False
+
+
 class JazAIWindow(QMainWindow):
     companion_request = Signal(str, object)
     task_result = Signal(object, object)        # (what to call, its argument): from a task's thread to the window's
@@ -822,8 +831,8 @@ class JazAIWindow(QMainWindow):
         settings["vault"] = folder
         settings["seen"] = {}
         settings["last_sync"] = 0
-        obsidian.save_settings(settings)
-        self.obsidian_sync(force=True, forget_first=switching)
+        if save_obsidian_settings(self, settings):
+            self.obsidian_sync(force=True, forget_first=switching)
 
     def obsidian_skip_folders(self):
         settings = obsidian.load_settings()
@@ -835,8 +844,8 @@ class JazAIWindow(QMainWindow):
         if not ok:
             return
         settings["exclude"] = [part.strip() for part in text.split(",") if part.strip()]
-        obsidian.save_settings(settings)
-        self.obsidian_sync(force=True)
+        if save_obsidian_settings(self, settings):
+            self.obsidian_sync(force=True)
 
     def obsidian_forget(self):
         answer = QMessageBox.question(
@@ -848,7 +857,8 @@ class JazAIWindow(QMainWindow):
         removed = obsidian.forget_vault(self.knowledge_library)
         settings = obsidian.load_settings()
         settings.update({"vault": "", "seen": {}, "last_sync": 0})
-        obsidian.save_settings(settings)
+        if not save_obsidian_settings(self, settings):
+            return
         self.obsidian_refresh_status("Removed %d imported passages." % removed)
         self.refresh_knowledge_status()
 
@@ -1143,6 +1153,7 @@ class JazAIWindow(QMainWindow):
                           for n, i in enumerate(listed, 1))
         how = "Download them from JazAI on the PC." if asked is not None else \
             "Say download and the numbers, like for example \"download 1\" or \"download 1-3\"."
+        self.last_command_reply = "Kiwix has these:\n" + lines          # what a later task of a list works from
         self.say("JazAI", "#8fd694", "Kiwix has these:\n%s\n%s" % (lines, how))
         if asked is not None:
             self.companion_answer(asked, "I found %d archives. %s" % (len(listed), how))
@@ -1282,6 +1293,7 @@ class JazAIWindow(QMainWindow):
         if self.command_for(None, message)[0]:
             return
 
+        self.engine.allow_wiki_tool = True          # the answer box that may follow is on this computer
         self.engine.reply_will_be_spoken = bool(
             self.voice_ready and voice_client.load_settings()["speak_replies"]
         )
@@ -1358,6 +1370,12 @@ class JazAIWindow(QMainWindow):
         self.hud.say(answer)
         self.speak_reply(answer)
         self.refresh_brain_soon()
+        wanted = getattr(self.engine, "wiki_request", None)
+        if isinstance(wanted, str) and wanted:
+            self.engine.wiki_request = None
+            self.knowledge_query.setText(wanted)
+            # Not from inside this call: the question box that follows would hold up the rest of it.
+            QTimer.singleShot(0, lambda: self.search_kiwix_catalog(offer=True))
 
     def show_error(self, error):
         self.remove_thinking_message()
@@ -1585,9 +1603,16 @@ class JazAIWindow(QMainWindow):
         self.voice_status.setWordWrap(True)
         self.speak_replies_box = QCheckBox("Speak replies out loud")
         self.speak_replies_box.setChecked(voice_client.load_settings()["speak_replies"])
-        self.speak_replies_box.toggled.connect(
-            lambda checked: voice_client.save_settings({"speak_replies": checked})
-        )
+        def speak_replies_toggled(checked):
+            try:
+                voice_client.save_settings({"speak_replies": checked})
+            except OSError as error:
+                self.voice_status.setText("Could not save, so nothing was changed: %s" % error)
+                self.speak_replies_box.blockSignals(True)
+                self.speak_replies_box.setChecked(not checked)
+                self.speak_replies_box.blockSignals(False)
+
+        self.speak_replies_box.toggled.connect(speak_replies_toggled)
         layout.addWidget(heading)
         layout.addWidget(self.voice_status)
         layout.addWidget(self.speak_replies_box)
@@ -1606,7 +1631,14 @@ class JazAIWindow(QMainWindow):
 
         def voice_chosen(_index=None):
             voice = self.voice_choice.currentData()
-            voice_client.save_settings({"voice": voice})
+            try:
+                voice_client.save_settings({"voice": voice})
+            except OSError as error:
+                self.voice_status.setText("Could not save the voice, so nothing was changed: %s" % error)
+                self.voice_choice.blockSignals(True)
+                self.voice_choice.setCurrentIndex(max(0, self.voice_choice.findData(voice_client.load_settings()["voice"])))
+                self.voice_choice.blockSignals(False)
+                return
             if getattr(self, "voice_ready", False):
                 self.run_voice_task(lambda _progress: voice_client.set_voice(voice), None, lambda e: print("Voice:", e))
 
@@ -1637,12 +1669,14 @@ class JazAIWindow(QMainWindow):
         on the screen another message can come in, so each one puts back what the one before it was working with.
         Returns (handled, whether the answer is still to come)."""
         before = self.companion_asking, self.silent_next_reply
+        listing, self.listing_tasks = getattr(self, "listing_tasks", False), False   # this is not a task of the list
         self.companion_asking, self.silent_next_reply = future, future is not None   # a device speaks its own answer
         try:
             handled = self.try_command(message)
             return handled, future is not None and self.companion_asking is None
         finally:
             self.companion_asking, self.silent_next_reply = before
+            self.listing_tasks = listing
 
     def obsidian_notes_folder(self):
         text, ok = QInputDialog.getText(
@@ -1727,6 +1761,7 @@ class JazAIWindow(QMainWindow):
                     note("I stopped the sub tasks.")
                     return
                 self.engine.note_exchange(message, answer)
+                self.last_command_reply = answer
                 self.say("JazAI", "#8fd694", answer)
                 if not device:
                     self.speak_reply("The sub tasks are done.")
@@ -1774,10 +1809,12 @@ class JazAIWindow(QMainWindow):
 
     def try_command(self, message):
         name = self.engine.persona_settings["name"]
-        if not getattr(self, "listing_tasks", False) and getattr(self, "companion_asking", None) is None:
-            tasks = task_list.parse(message, self.known_action)
-            if tasks is not None:
-                return self.queue_tasks(message, tasks)
+        if not getattr(self, "listing_tasks", False):
+            # a device cannot answer the question boxes a list may open, but it can stop one
+            if getattr(self, "companion_asking", None) is None:
+                tasks = task_list.parse(message, self.known_action)
+                if tasks is not None:
+                    return self.queue_tasks(message, tasks)
             queue = getattr(self, "task_queue", None)
             if queue is not None and queue.active() and subtasks.asks_to_stop(message):
                 left = queue.stop()
@@ -1928,6 +1965,7 @@ class JazAIWindow(QMainWindow):
 
     def teardown_done(self, text):
         self.teardown_busy = False
+        self.last_command_reply = text
         self.set_hud("ready")
         self.say("JazAI", "#8fd694", text)
         self.hud.say(text.split("\n")[0])
@@ -2503,6 +2541,7 @@ class JazAIWindow(QMainWindow):
             if not later:                      # a calendar answer comes later, and is sent from there
                 self.companion_answer(future, self.last_command_reply)
             return
+        self.engine.allow_wiki_tool = False         # a device cannot answer the download box
         self.engine.reply_will_be_spoken = True
         self.say("You (companion)", "#79b8ff", text)
         self.chat_display.append(thinking_line())

@@ -64,6 +64,7 @@ class WebResearchPanel(QWidget):
         super().__init__(parent)
         self.fetcher = fetcher
         self._save = save
+        self._save_error = ""
         self._confirm = confirm or (lambda text: QMessageBox.question(
             self, "Internet lookups", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes)
 
@@ -128,8 +129,9 @@ class WebResearchPanel(QWidget):
     def _persist(self):
         try:
             self._save(self.fetcher.settings)
-        except OSError:
-            pass
+            self._save_error = ""
+        except OSError as error:
+            self._save_error = "Could not save, so this lasts only until JazAI closes: %s" % error
         self.changed.emit()
 
     def _switched(self, checked):
@@ -143,6 +145,7 @@ class WebResearchPanel(QWidget):
     def _limit_changed(self, value):
         self.fetcher.settings["max_per_hour"] = int(value)
         self._persist()
+        self.refresh()
 
     def _stop_clicked(self):
         if self.fetcher.stopped:
@@ -176,6 +179,8 @@ class WebResearchPanel(QWidget):
             self.status.setText("On. JazAI looks things up only when you ask.")
         else:
             self.status.setText("Off. JazAI will not use the internet.")
+        if self._save_error:
+            self.status.setText(self.status.text() + "\n" + self._save_error)
         self.sites.clear()
         self.sites.addItems(self.fetcher.settings.get("approved_hosts", []))
         entries = self.fetcher.recent_log(100)

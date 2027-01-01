@@ -37,7 +37,7 @@ LIST_WORDS = set("what whats what's are is show list read check tell me all of m
 PART_HOURS = {"morning": 9, "afternoon": 15, "evening": 18}
 
 _NUM = r"(?:\d+(?:\.\d+)?|" + "|".join(sorted((re.escape(w) for w in NUMBER_WORDS), key=len, reverse=True)) + r")"
-_UNIT = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)"
+_UNIT = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b"    # not the "min" in a typo such as "minuts"
 _MONTH = r"(?:" + "|".join(MONTHS + sorted(MONTH_ABBR, key=len, reverse=True)) + r")"
 _DAYWORD = r"(?:(?:the )?day after tomorrow|today|tonight|tomorrow|" + "|".join(WEEKDAYS) + r")"
 RE_REL = re.compile(r"\bin\s+(?:about\s+|around\s+)?((?:(?:half an? hour|an hour and a half|" + _NUM + r"\s*(?:and a half\s*)?" + _UNIT
@@ -242,6 +242,10 @@ def extract_when(text: str, now: datetime):
             spans.append(m.span())
     if not spans:
         return None, text
+    # "on the 5th" has no month: setting it for today would be a wrong reminder.
+    if (date is None and day_word is None and rel_seconds is None
+            and re.search(r"\bon (?:the )?\d{1,2}(?:st|nd|rd|th)(?=\s*(?:$|[,.]|(?:at|to)\b))", text, re.I)):
+        return "Which month? Say it like for example \"remind me on 5 march at 3 pm to call mom\".", None
     if re.search(r"\byesterday\b", text, re.I):
         return "That time has already passed.", None
 
@@ -368,7 +372,8 @@ def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
         return None
     names = "|".join(sorted({re.escape("jazai"), re.escape(name.lower())}, key=len, reverse=True))
     body = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:(?:%s)[,\s]+)?" % names, "", raw, flags=re.I)
-    body = re.sub(r"^(?:please\s+|can you\s+|could you\s+|will you\s+)+", "", body, flags=re.I)
+    body = re.sub(r"^(?:please\s+|can you\s+|could you\s+|will you\s+|i (?:need|want) you to\s+(?=remind\b))+", "", body, flags=re.I)
+    body = re.sub(r"\b(?:tomorow|tommorow|tommorrow|tomorrrow|tomarrow|tmrw|tmr)\b", "tomorrow", body, flags=re.I)
     body = _reword(body, now)
     if re.fullmatch(r"(?:cancel|delete) (?:my |the )?(?:wake[ -]?up )?alarm[.!]?", body, flags=re.I):
         return Request("cancel", match="wake up")
@@ -384,7 +389,8 @@ def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
                                               'like for example "remind me to water the plants at 9 am tomorrow".')
         due, remaining = extract_when(rest, now)
         if due is None:
-            if not re.match(r"^(?:remind me\s*[,:]?\s*to\b|(?:set|add|make|create)\b)", body, flags=re.I):
+            vague = re.match(r"(?:in (?:\d|a (?:few|couple|bit|while))|later\b|soon\b|next (?:week|month)\b)", rest, re.I)
+            if not vague and not re.match(r"^(?:remind me\s*[,:]?\s*to\b|(?:set|add|make|create)\b)", body, flags=re.I):
                 return None                       # "remind me how to tie a tie" is an ordinary question
             return Request("unknown", message="When should I remind you? Say it like for example \"remind me to call mom in 20 minutes\".")
         if isinstance(due, str):

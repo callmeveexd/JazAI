@@ -141,6 +141,7 @@ def answer(text: str, name: str = "JazAI") -> str | None:
     """The fixed answer for a question about this app, or None to leave the message to everything else."""
     name = (name or "").strip() or "JazAI"
     t = " ".join(re.sub(r"[,!?]+", " ", (text or "").lower().replace("\u2019", "'")).split()).rstrip(" .")
+    t = re.sub(r"\bwhats\b", "what's", re.sub(r"\bu\b", "you", t))
     app = "|".join({"jazai", re.escape(name.lower())})
     t = re.sub(r"^(?:(?:hey|ok|okay) )?(?:(?:%s) )" % app, "", t)
     t = re.sub(r"^(?:(?:hey|ok|okay|so|please|can you tell me|could you tell me|tell me) )+", "", t)

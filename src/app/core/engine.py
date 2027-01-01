@@ -8,6 +8,8 @@ from hindsight_client import Hindsight
 from app.core.knowledge_library import KnowledgeLibrary
 from app.core import persona
 from app.core import skill_app
+from app.core import wiki_tool
+from app.core import zim_library
 from app.core import memory_profile
 
 
@@ -85,6 +87,17 @@ class _ThreadBoundMemory:
                 finished.result(timeout=MEMORY_CLOSE_SECONDS)
             except (asyncio.CancelledError, CancelledError):
                 pass
+
+
+def _spoiled_by_tool(response):
+    """The model could not cope with being offered a tool: it refused, garbled the call, or said nothing at all."""
+    if response.status_code in (400, 500):
+        return "tool" in _ollama_error(response).lower()
+    try:
+        reply = response.json()["message"]
+        return not reply.get("tool_calls") and not str(reply.get("content") or "").strip()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def _ollama_error(response):
@@ -414,19 +427,24 @@ You are JazAI, a personal AI assistant.
             "content": user_message
         })
 
+        self.wiki_request = None                # what the window is to search Kiwix for, if the model asks
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            # Hidden reasoning can take minutes on a computer without a graphics card.
+            "think": False,
+            "keep_alive": KEEP_LOADED
+        }
+        use_tool = getattr(self, "allow_wiki_tool", False) and wiki_tool.wanted(user_message)
+        if use_tool:
+            payload["tools"] = [wiki_tool.TOOL]
+
         try:
-            response = requests.post(
-                self.ollama_url,
-                json={
-                    "model": self.model,
-                    "messages": messages,
-                    "stream": False,
-                    # Hidden reasoning can take minutes on a computer without a graphics card.
-                    "think": False,
-                    "keep_alive": KEEP_LOADED
-                },
-                timeout=REPLY_TIMEOUT_SECONDS
-            )
+            response = requests.post(self.ollama_url, json=payload, timeout=REPLY_TIMEOUT_SECONDS)
+            if use_tool and _spoiled_by_tool(response):
+                del payload["tools"]            # a model chosen in Settings that cannot use tools still answers
+                response = requests.post(self.ollama_url, json=payload, timeout=REPLY_TIMEOUT_SECONDS)
         except requests.exceptions.ReadTimeout as error:
             raise RuntimeError(
                 "The AI model (%s) did not answer within %d minutes. It may be too large for "
@@ -449,12 +467,23 @@ You are JazAI, a personal AI assistant.
             ) from error
 
         try:
-            answer = response.json()["message"]["content"]
-        except (ValueError, KeyError, TypeError) as error:
+            reply = response.json()["message"]
+            calls = reply.get("tool_calls") if use_tool else None
+            answer = reply.get("content") if calls else reply["content"]
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise RuntimeError(
                 "The AI model (%s) sent a reply JazAI could not read. Please try again."
                 % self.model
             ) from error
+        if calls:
+            # JazAI's own words, never the model's: it may claim to have found or downloaded something.
+            self.wiki_request = wiki_tool.query(user_message, calls)
+            answer = ("Searching Kiwix for \"%s\". Nothing is downloaded unless you say yes." % self.wiki_request
+                      if self.wiki_request else
+                      "Tell me the topic, like for example \"find a zim for first aid\".")
+            if self.wiki_request and not zim_library.load_permissions()["search"]:
+                self.wiki_request = None
+                answer = "Kiwix catalog searches are switched off. You can allow them in Settings > Wiki."
 
         if not isinstance(answer, str) or not answer.strip():
             raise RuntimeError(

@@ -41,6 +41,7 @@ _ASK = re.compile(
     r"(?:(?:run|walk|go)(?: me)? (?:through|over) what you (?:can do(?: and (?:what you )?(?:can'?t|cannot)(?: do)?)?|(?:can'?t|cannot) do)"
     r"|what (?:can'?t|cannot) you do"
     r"|[./]help(?: tools?)?|(?:show me (?:the )?)?help tools?"
+    r"|(?:show (?:me )?)?help|what " + _THINGS + r" do you have"
     r"|(?:can you |could you )?(?:what (?:all |else )?can you do(?: for me)?"
     r"|(?:(?:give|show|tell)(?: me)? )?(?:a |the )?(?:(?:full|complete|quick) )?(?:run ?down|list|overview|summary) of "
     r"(?:everything|all|what) (?:that )?you can do"
@@ -50,7 +51,9 @@ _ASK = re.compile(
 
 
 def asked(text: str, name: str = "JazAI") -> bool:
-    t = " ".join(re.sub(r"[,!?]+", " ", (text or "").lower()).split())
+    t = " ".join(re.sub(r"[,!?]+", " ", (text or "").lower().replace("\u2019", "'")).split())
+    for typed, meant in (("whats", "what's"), ("u", "you"), ("ur", "your")):
+        t = re.sub(r"\b%s\b" % typed, meant, t)
     names = "|".join({"jazai", re.escape(name.lower())})
     t = re.sub(r"^(?:(?:hey|ok|okay) )?(?:(?:%s) )?" % names, "", t)
     return bool(_ASK.fullmatch(re.sub(r" please$", "", t).rstrip(" .")))

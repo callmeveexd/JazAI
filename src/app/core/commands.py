@@ -183,20 +183,22 @@ def _timer_seconds(text: str):
 def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
     """Return an Action if the text is a command, otherwise None (ordinary chat)."""
     targets = targets if targets is not None else load_targets()
-    raw = text.strip()
+    raw = text.strip().replace("\u2019", "'")
     t = re.sub(r"[^\w\s.']+", " ", raw.lower())
     t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\bwhats\b", "what's", re.sub(r"\bwat\b", "what", t))
     # Length too: a search through one endless word takes half a minute and more, with the window frozen.
     if not t or len(t) > 2000 or len(t.split()) > 12:
         return None
     names = "|".join(sorted({re.escape("jazai"), re.escape(name.lower())}, key=len, reverse=True))
-    t = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:%s)\s+" % names, "", t)
+    t = re.sub(r"^(?:(?:hey|ok|okay|hi|hello|yo)\s+)?(?:(?:%s)\s+)?" % names, "", t)
     t = re.sub(r"^(please|can you|could you|will you)\s+", "", t)
     t = re.sub(r"\s+please$", "", t)
 
     if re.fullmatch(r"(what time is it|what is the time|what's the time|what time is it now|tell me the time|the time|current time|do you have the time|do you know what time it is)( now| right now)?", t):
         return Action("time")
-    if re.fullmatch(r"(what is |what's |tell me )?(the )?(today's |todays )?(date|day)( today| is it)?( today)?", t) or t in ("what day is today", "what day is it", "what is today's date", "what's today's date"):
+    if re.fullmatch(r"(what is |what's |tell me )?(the )?(today's |todays )?(date|day)( today| is it)?( today)?", t) or t in ("what day is today", "what day is it", "what is today's date", "what's today's date",
+                                                                                                          "what day is it today", "what year is it", "what month is it"):
         return Action("date")
 
     alarm = re.match(r"(?:(?:set|start|create|make) (?:me )?(?:a |an )?)?(?:count ?down\b|(?:[\w.]+ ){0,3}alarm\b)", t)
@@ -204,8 +206,12 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
         # "cancel the 5 minute timer" must not start another one
         if re.match(r"(cancel|stop|delete|remove|clear|end|turn off|don't|dont|do not)\b", t):
             return Action("unknown", message="I cannot cancel a timer yet. Closing JazAI stops its timers.")
-        if re.match(r"how (much|long)\b", t):
+        if re.match(r"how (much|long)\b|(is|did|has) (my|the) timer\b|what timers?\b.*\b(running|left|have)\b", t):
             return Action("unknown", message="I cannot tell how long a timer has left yet. I will tell you when it is done.")
+        # A question or remark about timers ("how do i set a 5 minute timer in python") sets nothing.
+        if (re.match(r"(how|what|why|write|code|explain|does|is|are|can i|could i|my|i (set|had|have|forgot|used|made|got|bought))\b", t)
+                or re.search(r"\bin (python|javascript|java|html|arduino|bash|powershell)\b", t)):
+            return None
         seconds = _timer_seconds(t)
         if seconds and 0 < seconds <= MAX_TIMER_SECONDS:
             return Action("timer", seconds=seconds, description="Set a timer")
@@ -235,13 +241,16 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
         return Action("media", key="media", description="control media playback", needs_confirm=True, value=media[t])
 
     m = re.fullmatch(r"(open up|open|launch|start|go to|take me to|show me)\s+(.+?)(?: for me| now)?", t)
-    if m and len(m.group(2).split()) <= 4:
+    listed = m and any(_norm(m.group(2)) in targets.get(section, {}) for section in ("apps", "folders", "sites"))
+    if m and (listed or len(m.group(2).split()) <= 4):
         name = _norm(m.group(2))
         for section, kind, label in (("apps", "app", "open the app"), ("folders", "folder", "open the folder"),
                                      ("sites", "site", "open the website")):
             if name in targets.get(section, {}):
                 return Action(kind, key="%s:%s" % (kind, name), needs_confirm=True,
                               description="%s \"%s\"" % (label, name), value=targets[section][name])
+        if m.group(1) not in ("open", "open up", "launch"):
+            return None                 # "show me an example", "start over" and "go to bed" are ordinary chat
         return Action("unknown", message="\"%s\" is not on my list. Add it to your commands list in Settings > Folder Access > Commands." % name)
     return None
 

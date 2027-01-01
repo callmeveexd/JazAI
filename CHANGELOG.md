@@ -6,6 +6,18 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.6] - 2027-01-01
+
+Tested with automated tests on Linux, not yet on Windows.
+
+- **Fixed:** a task list with its own lead-in, such as "we are going to test some tasks: ...", went to the AI model instead of running.
+- The AI model has one tool, a Kiwix search: when you ask for a wiki in words the built-in commands miss, JazAI searches the catalog and asks before downloading anything. The model cannot download.
+- **Fixed in task lists:** items of a shopping list stay together, notes and reminders keep their words, "stop all tasks" works, and a writing task gets the result of the task before it.
+- **Fixed in wiki requests:** "french cooking" is a topic and no longer filters by language, "download wikipedia offline" searches the catalog, and with searches switched off it no longer says it is searching.
+- **Fixed in everyday requests:** misspelled "tomorrow" in reminders, questions about timers no longer start one, "show me an example" is ordinary chat, and more ways of asking the time, date and help are answered at once.
+- **Fixed in Settings:** a setting that cannot be saved now says so.
+- "grab me the first aid english kiwix" searches the Kiwix catalog, and "search survival guides" searches your own .zim files and library.
+
 ## [0.2.5] - 2026-12-31
 
 Tested with automated tests on Linux, not yet on Windows.

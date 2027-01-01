@@ -23,7 +23,8 @@ _START = re.compile(
     r"|" + _WHO + r"\s*:\s*"
     r"|break\s+(?:this|it)\s+down\s*[:,-]\s*"
     r")(?!(?:me|us|to|for|that|it|them)\W*$)(?P<task>(?=.*\w).+?)\s*$")
-_STOP = re.compile(r"\s*(?:stop|cancel)\s+(?:the\s+)?(?:sub[ -]?)?(?:tasks?|agents?)\s*[.!]?\s*", re.I)
+_STOP = re.compile(r"\s*(?:(?:hey\s+|ok\s+)?jazai[\s,]+)?(?:please\s+)?(?:stop|cancel)\s+(?:(?:all|of|the|my|these|those)\s+)*"
+                   r"(?:sub[ -]?)?(?:tasks?|agents?)(?:\s+list)?(?:[\s,]+please)?\s*[.!]?\s*", re.I)
 
 
 def parse(text: str, name: str = "JazAI"):

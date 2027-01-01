@@ -49,27 +49,30 @@ _ADD = (re.compile(r"add (?P<items>.+?) (?:to|onto) " + _MINE + _LIST, re.I),
         re.compile(r"put (?P<items>.+?) (?:on|onto) " + _MINE + _LIST, re.I))
 _REMOVE = re.compile(r"(?:remove|delete|take(?: off)?|cross(?: off| out)?) (?P<items>.+?) (?:from|off|off of) " + _MINE + _LIST, re.I)
 _SHOW = re.compile(r"(?:(?:show|read)(?: me)?(?: out)? " + _MINE + r"|list " + _MINE
-                   + r"|(?:what(?:'s| is| do i have)|do i have anything) on " + _MINE + r")" + _LIST + r"(?: (?:for )?today)?", re.I)
-_CLEAR = re.compile(r"clear my " + _LIST, re.I)
+                   + r"|(?:what(?:'s| is| do i have)|do i have anything) on " + _MINE + r"|(?:my )?)" + _LIST + r"(?: (?:for )?today)?", re.I)
+_CLEAR = re.compile(r"(?:clear|empty) my " + _LIST, re.I)
 _VAGUE = {"it", "that", "this", "them", "these", "those", "something", "anything"}
 
 _MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
            "october", "november", "december"]
 _MONTH = r"(?:" + "|".join(_MONTHS) + r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)"
-_HOLIDAYS = {"christmas": (12, 25), "christmas day": (12, 25), "christmas eve": (12, 24),
+_HOLIDAYS = {"christmas": (12, 25), "xmas": (12, 25), "christmas day": (12, 25), "christmas eve": (12, 24),
              "new year": (1, 1), "new years": (1, 1), "new year's": (1, 1), "new year's day": (1, 1),
              "new years day": (1, 1), "new year's eve": (12, 31), "new years eve": (12, 31),
              "halloween": (10, 31), "valentine's day": (2, 14), "valentines day": (2, 14)}
 _DATE_A = re.compile(r"(?P<month>" + _MONTH + r") (?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,? (?P<year>\d{4}))?", re.I)
 _DATE_B = re.compile(r"(?:the )?(?P<day>\d{1,2})(?:st|nd|rd|th)?(?: of)? (?P<month>" + _MONTH
                      + r")(?:,? (?P<year>\d{4}))?", re.I)
-_UNTIL = re.compile(r"how many days (?:(?:are )?(?:there |left )?)(?:until|till|til|to|before) (?P<when>.+)", re.I)
+_UNTIL = re.compile(r"(?:how many days (?:(?:are )?(?:there |left )?)|how long (?:is it )?|days )(?:until|till|til|to|before) "
+                    r"(?P<when>.+)", re.I)
+_NEAR = re.compile(r"(?:what(?:'s| is| was| will be) (?:the date (?P<a>tomorrow|yesterday)|(?P<b>tomorrow|yesterday)(?:'s|s) date)"
+                   r"|what (?:day|date) (?:is|was|will) (?:it )?(?:be )?(?P<c>tomorrow|yesterday))", re.I)
 _WEEKDAY = re.compile(r"what day(?: of the week)? (?:is|was|will) (?P<when>.+?)(?: be| fall on| on)?", re.I)
 _OFFSET = re.compile(r"(?:what(?:'s| is| will be) the date|what date (?:is it|will it be))(?: be)? "
                      r"(?:in (?P<a>\d{1,6}) (?P<ua>days?|weeks?)(?: from (?:now|today))?"
                      r"|(?P<b>\d{1,6}) (?P<ub>days?|weeks?) from (?:now|today))", re.I)
 
-_COIN = re.compile(r"(?:(?:flip|toss) a coin|coin (?:flip|toss)|heads or tails)", re.I)
+_COIN = re.compile(r"(?:(?:flip|toss) (?:a )?coin|coin (?:flip|toss)|heads or tails)", re.I)
 _DICE = re.compile(r"roll (?:(?P<count>\d{1,4}|a|an|one|two|three|four|five|six|the) )?(?:die|dice)", re.I)
 _NDN = re.compile(r"roll (?:an? )?(?P<count>\d{1,4})? ?d ?(?P<sides>\d{1,6})", re.I)
 _RANDOM = re.compile(r"(?:(?:pick|choose|give me|generate) )?(?:(?:a )?random number|(?<= )a number) "
@@ -91,7 +94,9 @@ def _clean(text: str, name: str) -> str:
         return ""
     text = re.sub(r"[ \t]+", " ", text)
     names = "|".join(re.escape(n) for n in sorted({"jazai", name}, key=len, reverse=True) if n)
-    text = re.sub(r"^(?:(?:hey|ok|okay) )?(?:%s)\b[,:]? *" % names, "", text, flags=re.I)
+    text = re.sub(r"^(?:(?:hey|ok|okay|hi|hello|yo) )?(?:%s)\b[,:]? *" % names, "", text, flags=re.I)
+    text = re.sub(r"^whats\b", "what's", text, flags=re.I)
+    text = re.sub(r"\bshop(?:ing|pping) list\b", "shopping list", text, flags=re.I)
     text = re.sub(r"^(?:(?:please|can you|could you|will you),? )+", "", text, flags=re.I)
     text = re.sub(r"[ .?!]+$", "", text)
     return re.sub(r",? please$", "", text, flags=re.I)
@@ -225,6 +230,11 @@ def _find_date(words: str, today: date, past: bool = False):
 
 def _date_answer(text: str):
     today = _today()
+    match = _NEAR.fullmatch(text)
+    if match:
+        word = next(g for g in match.groups() if g).lower()
+        ahead = word == "tomorrow"
+        return "%s %s %s." % (word.capitalize(), "is" if ahead else "was", _say(today + timedelta(days=1 if ahead else -1)))
     match = _OFFSET.fullmatch(text)
     if match:
         count = int(match.group("a") or match.group("b"))
