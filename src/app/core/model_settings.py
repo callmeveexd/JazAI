@@ -71,6 +71,27 @@ def save_model(tag: str, previous: str | None = None) -> None:
     replace_file(temporary, path)
 
 
+def reasoning_file() -> Path:
+    # Not in model.json, which is written anew on every model switch.
+    return config_file().with_name("reasoning.json")
+
+
+def load_reasoning() -> bool:
+    """Whether the model reasons before questions that need it. On unless switched off."""
+    try:
+        return json.loads(reasoning_file().read_text(encoding="utf-8-sig"))["enabled"] is not False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def save_reasoning(enabled: bool) -> None:
+    path = reasoning_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"enabled": bool(enabled)}), encoding="utf-8")
+    replace_file(temporary, path)
+
+
 # ------------------------------------------------------------------ Ollama
 
 def installed_tags(base: str = OLLAMA_BASE, timeout: float = 5) -> set:

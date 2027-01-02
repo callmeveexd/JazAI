@@ -6,6 +6,24 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.7] - 2027-01-01
+
+### Added
+
+- Harder questions (puzzles, comparisons, "why", step by step) let the AI model think before it answers. Switch it off with "Think harder" in Settings > About > Model.
+- More everyday math is worked out without the AI model, and a clearly wrong sum in a model reply gets a correction note.
+- Task lists understand more ordering words, can use the result of the step before, and end with a summary of what was done.
+- Common typos and casual phrasing ("im looking for...") are understood.
+- tools/reasoning_check.py measures the model's reasoning on your own computer.
+
+### Fixed
+
+- A Kiwix download that loses its connection carries on from where it stopped instead of starting over.
+- A task list no longer stops while a download runs. The next task starts, and the list waits only when a task has to read the files.
+- JazAI states its installed version instead of a made-up one, also for "the version you are on".
+- "continue" while a list is running says where the list is.
+- Tasks starting with "lastly", and the typo "tel be", are understood.
+
 ## [0.2.6] - 2027-01-01
 
 Tested with automated tests on Linux, not yet on Windows.

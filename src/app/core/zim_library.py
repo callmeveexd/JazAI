@@ -175,8 +175,14 @@ def size_text(size: int) -> str:
     return "%.1f GB" % (size / 1e9) if size >= 1e9 else "%d MB" % max(1, round(size / 1e6))
 
 
-def download(item: dict, progress=None, stopped=lambda: False, folder=None, get=requests.get) -> Path:
-    """Fetch one archive and check it against Kiwix's published SHA-256 before it gets its name."""
+RETRIES = 5
+_DROPPED = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
+
+
+def download(item: dict, progress=None, stopped=lambda: False, folder=None, get=requests.get,
+             wait=time.sleep) -> Path:
+    """Fetch one archive and check it against Kiwix's published SHA-256 before it gets its name.
+    A dropped connection is carried on from where it stopped, up to RETRIES times in a row."""
     folder = Path(folder or FOLDER)
     folder.mkdir(parents=True, exist_ok=True)
     target, part = folder / item["name"], folder / (item["name"] + ".part")
@@ -189,19 +195,42 @@ def download(item: dict, progress=None, stopped=lambda: False, folder=None, get=
         found = re.match(r"\s*([0-9a-fA-F]{64})\b", answer.text) if answer.status_code == 200 else None
         if not found:
             raise ZimError("Kiwix gave no checksum for this archive, so I did not download it.")
-        digest, done, shown = hashlib.sha256(), 0, -1
-        with fetch(item["url"], get, stream=True, timeout=(10, 60)) as response:
-            response.raise_for_status()
-            with open(part, "wb") as handle:
-                for block in response.iter_content(1 << 20):
+        digest, done, shown, failures = hashlib.sha256(), 0, -1, 0
+        with open(part, "wb") as handle:
+            while True:
+                before = done
+                try:
+                    headers = {"headers": {"Range": "bytes=%d-" % done}} if done else {}
+                    with fetch(item["url"], get, stream=True, timeout=(10, 60), **headers) as response:
+                        response.raise_for_status()
+                        if done and not (response.status_code == 206 and
+                                         response.headers.get("Content-Range", "").startswith("bytes %d-" % done)):
+                            handle.seek(0)                  # this mirror sends it whole: begin again
+                            handle.truncate()
+                            digest, done, before = hashlib.sha256(), 0, 0
+                        length = int(response.headers.get("Content-Length") or 0)
+                        start = done
+                        for block in response.iter_content(1 << 20):
+                            if stopped():
+                                raise ZimError("The download was cancelled.")
+                            handle.write(block)
+                            digest.update(block)
+                            done += len(block)
+                            if progress and item["size"] and done * 100 // item["size"] != shown:
+                                shown = done * 100 // item["size"]
+                                progress("Downloading %s: %d%%" % (item["name"], min(shown, 100)))
+                        if done - start < length:
+                            raise requests.ConnectionError("the connection closed early")
+                    break
+                except _DROPPED:
+                    failures = 1 if done > before else failures + 1
+                    if failures > RETRIES:
+                        raise
+                    if progress:
+                        progress("Connection dropped. Trying again...")
+                    wait(min(2 ** failures, 20))
                     if stopped():
                         raise ZimError("The download was cancelled.")
-                    handle.write(block)
-                    digest.update(block)
-                    done += len(block)
-                    if progress and item["size"] and done * 100 // item["size"] != shown:
-                        shown = done * 100 // item["size"]
-                        progress("Downloading %s: %d%%" % (item["name"], min(shown, 100)))
         if digest.hexdigest() != found.group(1).lower():
             raise ZimError("The downloaded file does not match Kiwix's checksum, so I removed it.")
         for attempt in range(10):

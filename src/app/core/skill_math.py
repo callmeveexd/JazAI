@@ -1,4 +1,4 @@
-"""Sums, tips, bill splitting and unit conversions, answered by plain rules rather than the model.
+"""Sums, step-by-step sums, averages, percent changes, a few word problems, tips, bill splitting and unit conversions, answered by plain rules rather than the model.
 
 Only a whole message that is clearly one of these is answered; anything else returns None.
 Nothing is ever eval'd, and input length and number size are bounded so nothing can freeze the app.
@@ -138,7 +138,7 @@ def _clean(text: str, name: str) -> str:
     text = text.lower().strip().replace("’", "'").replace("×", "*").replace("÷", "/").replace("−", "-")
     text = re.sub(r"\s+", " ", text).rstrip(" ?.!=")
     wake = "|".join({re.escape(name.lower()), "jazai"} - {""})
-    lead = re.compile(rf"^(?:(?:(?:hey|ok|okay|hi|yo) )?(?:{wake})\b|please\b|(?:can|could|would|will) you\b)[ ,:]*")
+    lead = re.compile(rf"^(?:(?:(?:hey|ok|okay|hi|yo) )?(?:{wake})\b|please\b|(?:can|could|would|will) you\b|(?:tell me|do you know)\b)[ ,:]*")
     while True:
         shorter = re.sub(r"[ ,]+(?:please|thanks|thank you|for me)$", "", lead.sub("", text))
         if shorter == text:
@@ -147,6 +147,9 @@ def _clean(text: str, name: str) -> str:
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
     text = _RE_WORDS.sub(_words_to_number, text)
     text = re.sub(r"(\d) point (\d)", r"\1.\2", text)
+    text = re.sub(r"^(?:work out|figure out|evaluate|compute)\b", "calculate", text)
+    text = re.sub(r"^(what(?:'s| is)|whats) the (?:answer|result) (?:to|of)\b", r"\1", text)
+    text = re.sub(r"^what ([\d(].*) is$", r"what is \1", text)
     return text.strip()
 
 
@@ -170,6 +173,13 @@ def _money(value: Decimal) -> str:
 
 # ------------------------------------------------------------ arithmetic
 _PHRASES = (
+    (r"\b(?:a |1 )?half of (?=[\d(])", "0.5 o "),
+    (r"\b(?:a |1 )?(third|quarter) of (?=[\d(])", lambda m: "(1/%d) o " % (3 if m[1] == "third" else 4)),
+    (r"\b2 thirds of (?=[\d(])", "(2/3) o "),
+    (r"\b3 quarters of (?=[\d(])", "(3/4) o "),
+    (r"\b(?:double|twice) (?=[\d(])", "2 o "),
+    (r"\btriple (?=[\d(])", "3 o "),
+    (r"\bto the (\d+)(?:st|nd|rd|th) power\b", r"^\1"),
     (r"\bmultiplied by\b|\btimes\b|(?<=[\d)]) ?x ?(?=[\d(])", "*"),
     (r"\bdivided by\b|(?<=\d) over (?=\d)", "/"),
     (r"\bplus\b", "+"),
@@ -286,6 +296,15 @@ def _arithmetic(text: str) -> str | None:
     date = re.fullmatch(r"(\d+)/(\d+)", body)
     if not lead and (re.fullmatch(r"\d+(?:-\d+)+", body) or date and all(1 <= int(n) <= 31 for n in date.groups())):
         return None
+    value = _evaluate(body)
+    if value is None:
+        return None
+    shown = re.sub(r"^the ", "", body)
+    return f"{shown} = {_fmt(value)}"
+
+
+def _evaluate(body: str, lone: bool = False) -> Decimal | None:
+    """The value of a written or spoken sum, or None if any of it is not understood."""
     expression = body
     for pattern, symbol in _PHRASES:
         expression = re.sub(pattern, symbol, expression)
@@ -298,7 +317,7 @@ def _arithmetic(text: str) -> str | None:
         tokens.append(match.group(1))
         pos = match.end()
     # A lone number (even negative or bracketed) is not a sum.
-    if not any(t in "+*/^%mrko" for t in tokens) and "-" not in tokens[1:]:
+    if not lone and not any(t in "+*/^%mrko" for t in tokens) and "-" not in tokens[1:]:
         return None
     parser = _Parser(tokens)
     try:
@@ -307,8 +326,7 @@ def _arithmetic(text: str) -> str | None:
             return None
     except ValueError:
         return None
-    shown = re.sub(r"^the ", "", body)
-    return f"{shown} = {_fmt(value)}"
+    return value
 
 
 def _percent_question(text: str) -> str | None:
@@ -327,6 +345,238 @@ def _percent_question(text: str) -> str | None:
         show = _money if match.group(2) or match.group(4) else _fmt
         saved = _CTX.divide(price * rate, 100)
         return f"{_fmt(rate)}% off {show(price)} is {show(price - saved)} (you save {show(saved)})."
+    return None
+
+
+# ------------------------------------------------------------ spoken operations, lists, percent change
+_ASK = re.compile(r"^(?:(?:what(?:'s| is| are)|whats|how much is|calculate|find|give me|solve) )?(?:the )?")
+_V = rf"\$?{_N}"
+_SEP = r"(?: ?, ?(?:and )?| and )"
+_LIST_OF = rf"({_V}(?:{_SEP}{_V})+)"
+_STATS = (
+    ("average", rf"(?:average|mean)(?: of)?:? {_LIST_OF}"),
+    ("median", rf"median(?: of)?:? {_LIST_OF}"),
+    ("sum", rf"(?:(?:sum|total)(?: of)?|add up|add):? {_LIST_OF}"),
+    ("smallest", rf"(?:min|minimum|smallest|lowest)(?: number)?(?: of| in)?:? {_LIST_OF}"),
+    ("largest", rf"(?:max|maximum|largest|biggest|highest)(?: number)?(?: of| in)?:? {_LIST_OF}"),
+    ("product", rf"product of {_LIST_OF}"),
+    ("difference", rf"difference (?:between|of) ({_V} and {_V})"),
+)
+
+
+def _number(text: str) -> Decimal:
+    value = Decimal(text.replace("$", ""))
+    if abs(value) > MAX_AMOUNT:
+        raise _TooBig
+    return value
+
+
+def _shown(value: Decimal, money: bool) -> str:
+    if not money:
+        return _fmt(value)
+    return "-" + _money(-value) if value < 0 else _money(value)
+
+
+def _stats(text: str) -> str | None:
+    text = _ASK.sub("", text)
+    for kind, pattern in _STATS:
+        match = re.fullmatch(pattern, text)
+        if not match:
+            continue
+        parts = re.findall(_V, match.group(1))
+        numbers, money = [_number(p) for p in parts], "$" in match.group(1)
+        show = lambda v: _shown(v, money)
+        total = sum(numbers, Decimal(0))
+        if kind == "average":
+            mean = _CTX.divide(total, len(numbers))
+            return f"Average: {show(mean)} (sum {show(total)} ÷ {len(numbers)} numbers)."
+        if kind == "median":
+            ordered, half = sorted(numbers), len(numbers) // 2
+            middle = ordered[half] if len(ordered) % 2 else (ordered[half - 1] + ordered[half]) / 2
+            return f"Median: {show(middle)} (in order: {', '.join(map(show, ordered))})."
+        if kind == "sum":
+            return f"{' + '.join(map(show, numbers))} = {show(total)}"
+        if kind == "difference":
+            high, low = max(numbers), min(numbers)
+            return f"{show(high)} - {show(low)} = {show(high - low)}"
+        if kind == "product":
+            result = Decimal(1)
+            for value in numbers:
+                result = _CTX.multiply(result, value)
+            return f"{' × '.join(map(show, numbers))} = {_shown(result, False)}"
+        return f"The {kind} is {show(min(numbers) if kind == 'smallest' else max(numbers))}."
+    match = re.fullmatch(rf"(subtract|take away) ({_N}) from ({_N})", text)
+    if match:
+        a, b = _number(match.group(2)), _number(match.group(3))
+        return f"{_fmt(b)} - {_fmt(a)} = {_fmt(b - a)}"
+    match = re.fullmatch(rf"(multiply|divide) ({_N}) (?:by|and) ({_N})", text)
+    if match and not (match.group(1) == "divide" and " and " in text):
+        a, b = _number(match.group(2)), _number(match.group(3))
+        if match.group(1) == "multiply":
+            return f"{_fmt(a)} × {_fmt(b)} = {_fmt(_CTX.multiply(a, b))}"
+        if b == 0:
+            raise _Zero
+        return f"{_fmt(a)} ÷ {_fmt(b)} = {_fmt(_CTX.divide(a, b))}"
+    match = re.fullmatch(rf"add ({_N}) to ({_N})", text)
+    if match:
+        a, b = _number(match.group(1)), _number(match.group(2))
+        return f"{_fmt(b)} + {_fmt(a)} = {_fmt(a + b)}"
+    return None
+
+
+def _percent_change(text: str) -> str | None:
+    text = _ASK.sub("", text)
+    match = re.fullmatch(rf"(?:percent|percentage|%) (?:change|increase|decrease|difference in price)"
+                         rf" (?:from|between) ({_V}) (?:to|and) ({_V})", text)
+    if match and not ("difference" in text or "between" in text):
+        old, new = _number(match.group(1)), _number(match.group(2))
+        if old == 0:
+            return "There is no percent change from zero."
+        if old < 0 or new < 0:
+            return None
+        rate = _CTX.divide((new - old) * 100, old)
+        money = "$" in match.group(0)
+        word = "increase" if rate > 0 else "decrease" if rate < 0 else "change"
+        return (f"From {_shown(old, money)} to {_shown(new, money)} is a {_fmt(abs(rate), 6)}% {word} "
+                f"({_shown(new - old, money)} ÷ {_shown(old, money)}).")
+    rate_text = rf"({_N}) ?(?:%|percent)"
+    for pattern, sign, value_group, rate_group in (
+            (rf"(?:increase|raise) ({_V}) by {rate_text}", 1, 1, 2),
+            (rf"(?:decrease|reduce|lower) ({_V}) by {rate_text}", -1, 1, 2),
+            (rf"({_V}) (?:increased|raised) by {rate_text}", 1, 1, 2),
+            (rf"({_V}) (?:decreased|reduced) by {rate_text}", -1, 1, 2),
+            (rf"{rate_text} (?:more|greater|higher) than ({_V})", 1, 2, 1),
+            (rf"{rate_text} (?:less|lower|smaller) than ({_V})", -1, 2, 1),
+            (rf"add {rate_text} to ({_V})", 1, 2, 1),
+            (rf"(?:subtract|take) {rate_text} (?:from|off) ({_V})", -1, 2, 1)):
+        match = re.fullmatch(pattern, text)
+        if match:
+            value, rate = _number(match.group(value_group)), _number(match.group(rate_group))
+            money = "$" in match.group(value_group)
+            part = _CTX.divide(value * rate, 100)
+            op = "+" if sign > 0 else "-"
+            return (f"{_shown(value, money)} {op} {_fmt(rate)}% ({_shown(part, money)}) = "
+                    f"{_shown(value + sign * part, money)}")
+    return None
+
+
+# ------------------------------------------------------------ one step after another
+_IT = r"(?: (?:it|that|the result|the answer))"
+_STEPS = (
+    (rf"(?:add|plus) ({_N})(?: to{_IT})?", "+"),
+    (rf"(?:subtract|minus|take away) ({_N})(?: from{_IT})?", "-"),
+    (rf"(?:multiply{_IT}? by|times) ({_N})", "×"),
+    (rf"divide{_IT}?(?: by)? (?<=by )({_N})", "÷"),
+    (rf"double{_IT}?()", "double"),
+    (rf"triple{_IT}?()", "triple"),
+    (rf"(?:halve{_IT}?|take half(?: of{_IT})?)()", "half"),
+    (rf"square{_IT}?()", "squared"),
+    (rf"cube{_IT}?()", "cubed"),
+    (rf"(?:take the )?square root(?: of{_IT})?()", "root"),
+)
+
+
+def _step(value: Decimal, text: str):
+    """(new value, working shown) for one step, or None."""
+    for pattern, op in _STEPS:
+        match = re.fullmatch(pattern, text)
+        if not match:
+            continue
+        n = _number(match.group(1)) if match.group(1) else None
+        if op in ("double", "triple", "half"):
+            op, n = ("÷", Decimal(2)) if op == "half" else ("×", Decimal(2 if op == "double" else 3))
+        before = _fmt(value)
+        if op == "squared":
+            return _CTX.multiply(value, value), f"{before} squared"
+        if op == "cubed":
+            return _CTX.power(value, 3), f"{before} cubed"
+        if op == "root":
+            return _CTX.sqrt(value), f"square root of {before}"
+        if op == "÷" and n == 0:
+            raise _Zero
+        run = {"+": _CTX.add, "-": _CTX.subtract, "×": _CTX.multiply, "÷": _CTX.divide}[op]
+        return run(value, n), f"{before} {op} {_fmt(n)}"
+    return None
+
+
+def _in_order(text: str) -> str | None:
+    """"square root of 144 then add 5 then double it": each step works on the result of the one before."""
+    parts = re.split(r" ?[,;.]? ?\b(?:and )?then\b,? ?", text)
+    if len(parts) < 2:
+        return None
+    first = _ASK.sub("", parts[0])
+    start = re.fullmatch(rf"(?:start with|take) ({_N})(?:,? (?:and )?(.+))?", first)
+    steps = [s for part in parts[1:] for s in re.split(r" ?, ?(?:and )?| and ", part)]
+    working = []
+    if start:
+        value = _number(start.group(1))
+        if start.group(2):
+            steps.insert(0, start.group(2))
+    else:
+        value = _evaluate(first)
+        if value is None:
+            return None
+        working.append(f"{first} = {_fmt(value)}")
+    for step in steps:
+        done = _step(value, step)
+        if done is None:
+            return None
+        value = done[0]
+        working.append(f"{done[1]} = {_fmt(value)}")
+    return "; ".join(working) + "."
+
+
+# ------------------------------------------------------------ word problems, only in these exact shapes
+_THING = r"[a-z]+"
+_MORE = r"(?:buy|bought|get|got|find|found|receive|received|pick up|picked up)"
+_LESS = r"(?:eat|ate|lose|lost|sell|sold|use|used|give away|gave away)"
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    """Whether two nouns are the same thing, singular or plural."""
+    forms = lambda w: {w, w + "s", w + "es", w[:-1] + "ies" if w.endswith("y") else w}
+    return a is None or b is None or bool(forms(a) & forms(b))
+
+
+def _word_problem(text: str) -> str | None:
+    count = r"(\d+)"
+    match = re.fullmatch(
+        rf"(?:if )?i (?:have|had) {count} ({_THING}) and (?:then )?(?:i )?(?:({_MORE}) {count} more(?: ({_THING}))?"
+        rf"|({_LESS}) {count}(?: of them)?)[,.?]? (?:then )?how many(?: ({_THING}))? "
+        rf"(?:do|will|would) i (?:have|have now|have left)(?: now| left)?", text)
+    if match:
+        have, thing, gain, more, thing2, loss, less, asked = match.groups()
+        if not (_same(thing, thing2) and _same(thing, asked)):
+            return None
+        a, b = _number(have), _number(more if gain else less)
+        result = a + b if gain else a - b
+        if result < 0:
+            return None
+        return f"{_fmt(a)} {'+' if gain else '-'} {_fmt(b)} = {_fmt(result)}."
+    match = re.fullmatch(rf"(?:if )?i (?:have|had) \$({_N}) and (?:i )?(?:spend|spent) \$({_N})[,.?]? "
+                         rf"how much(?: money)? (?:do|will|would) i have(?: left)?", text)
+    if match:
+        a, b = _number(match.group(1)), _number(match.group(2))
+        return f"{_money(a)} - {_money(b)} = {_money(a - b)} left." if a >= b else None
+    match = re.fullmatch(rf"(?:if )?(an?|\d+) ({_THING}) costs? \$?({_N})(?: dollars)?[,.?]? (?:then )?"
+                         rf"(?:how much (?:do|does|would|will|are|is)|what (?:do|does|would|will)) "
+                         rf"(an?|\d+) ({_THING})(?: cost)?", text)
+    if match:
+        first, thing, price, wanted, asked = match.groups()
+        a = Decimal(1) if first[0] == "a" else _number(first)
+        b = Decimal(1) if wanted[0] == "a" else _number(wanted)
+        if not _same(thing, asked) or a == 0:
+            return None
+        price = _number(price)
+        each = _CTX.divide(price, a)
+        total = _CTX.divide(price * b, a)
+        return f"{_money(total)} ({_money(price)} ÷ {_fmt(a)} = {_fmt(each, 6)} each, × {_fmt(b)})."
+    match = re.fullmatch(rf"(?:if )?i (?:drive|travel|go) (?:at )?({_N}) ?(mph|km/h|kph) for ({_N}) hours?[,.?]? "
+                         rf"how far (?:do|will|would|did) i (?:go|get|travel|drive)", text)
+    if match:
+        speed, hours = _number(match.group(1)), _number(match.group(3))
+        unit = "miles" if match.group(2) == "mph" else "km"
+        return f"{_fmt(speed)} {match.group(2)} × {_fmt(hours)} h = {_fmt(speed * hours)} {unit}."
     return None
 
 
@@ -470,11 +720,15 @@ def answer(text: str, name: str = "JazAI") -> str | None:
     """The reply to say, or None when this is ordinary chat."""
     if not isinstance(text, str) or len(text) > MAX_LENGTH:
         return None
+    # "100,200" in a list with nothing else between the numbers could be one number or two.
+    unclear = re.search(r"\d,\d{3}(?!\d)", text) and not re.search(r", | and ", text)
     text = _clean(text, name or "")
     if not re.search(r"\d|\b(?:an?)\b", text) or len(text) > MAX_LENGTH:
         return None
     try:
-        for rule in (_digits, _bill, _convert, _percent_question, _arithmetic):
+        rules = (_digits, _bill, _convert, _percent_question, _percent_change, _word_problem, _in_order,
+                 _arithmetic) + (() if unclear else (_stats,))
+        for rule in rules:
             reply = rule(text)
             if reply:
                 return reply

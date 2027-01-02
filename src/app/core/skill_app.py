@@ -121,7 +121,7 @@ def _patterns(name: str):
         ("wiki", _HOW + r"(?:load|import|add) (?:a |the |my )?wiki(?:s|pedia)?(?: (?:on ?to|into|to|in) (?:the |your |my )?(?:knowledge )?library)?"),
         ("wiki", r"what(?: is|'s) the command (?:to|for) (?:import|load)(?:ing)? (?:a )?\.?zim(?: files?| archives?)?"),
         ("run", r"how (?:do|can) i run (?:a |the |my )?(?P<file>[\w-]+\.py|python (?:file|script|program))(?: (?:in|from) (?:the |a )?(?:terminal|powershell|command (?:prompt|line)|cmd))?"),
-        ("version", r"(?:what|which) version (?:are you(?: running| on)?|of %s (?:is this|are you (?:running|on))|is %s)|what(?: is|'s) %s version" % (me, app, my)),
+        ("version", r"(?:what|which) version (?:are you(?: running| on)?|of %s (?:is this|are you (?:running|on))|is %s)|what(?: is|'s) %s version|(?:(?:what|which|the) )?version (?:(?:are|of) %s(?: are)?|you(?: are|'re))(?: running| on)?|(?:the|your) version(?: number)?" % (me, app, my, me)),
         ("new", r"(?:what(?: is|'s)|what has|what) (?:new|changed) (?:in|with) (?:%s engine|%s(?: (?:latest |new )?version)?|(?:this|the (?:latest|new)) (?:version|update|release)|%s (?:latest |new )?(?:version|update))" % (my, app, my)),
         ("new", r"what (?:did|does) (?:the |this |that )?(?:(?:last|latest|new|recent) )?(?:%s )?(?:update|upgrade|version) (?:just )?(?:do|change|add|fix)(?:%s)?" % (app, in_app)),
         ("new", r"what (?:was|is) (?:added|changed|fixed|new)(?: (?:in|with) (?:the |this )?(?:(?:last|latest|new|recent) )?(?:update|upgrade|version))?"),

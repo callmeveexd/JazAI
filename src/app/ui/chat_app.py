@@ -36,7 +36,7 @@ from PySide6.QtWidgets import QComboBox
 WORKSPACE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(WORKSPACE))
 
-from app.core.engine import JazAIEngine
+from app.core.engine import JazAIEngine, THINK_TIMEOUT_SECONDS
 from app.core.model_settings import load_model
 from app.core import local_traffic
 from app.core import voice_client
@@ -52,6 +52,7 @@ from app.core import reminders
 from app.core import teardown
 from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library
 from app.core import task_list
+from app.core import understand
 from app.ui.task_queue import TaskQueue
 from app.ui import web_research_panel
 from app.ui.browser_page import BrowserPage, DownloadRow
@@ -296,8 +297,9 @@ def start_required_services():
     wait_until_online(HINDSIGHT_HEALTH_URL, 90, STARTED_SERVICES.get("hindsight"))
 
 
-def thinking_line():
-    return "<i>%s</i>" % ui_text.markup("JazAI is thinking...")
+def thinking_line(through=False):
+    return "<i>%s</i>" % ui_text.markup(
+        "JazAI is thinking it through. This can take a few minutes..." if through else "JazAI is thinking...")
 
 
 class ChatWorker(QThread):
@@ -922,6 +924,28 @@ class JazAIWindow(QMainWindow):
         for widget in (heading, self.model_status, self.model_choice,
                        self.model_check_button, self.model_switch_button, self.model_report):
             layout.addWidget(widget)
+        self.add_reasoning_control(layout)
+
+    def add_reasoning_control(self, layout):
+        from PySide6.QtWidgets import QCheckBox
+        from app.core.model_settings import save_reasoning
+
+        self.reasoning_box = QCheckBox("Think harder on puzzles and \"why\" questions (slower)")
+        self.reasoning_box.setToolTip(
+            "For puzzles, word problems, why, compare and plan questions the model reasons before it answers. "
+            "This can take a few minutes; after %d minutes it answers without. Not used for spoken replies."
+            % (THINK_TIMEOUT_SECONDS // 60))
+        self.reasoning_box.setChecked(self.engine.reasoning_enabled)
+
+        def toggled(checked):
+            self.engine.reasoning_enabled = checked
+            try:
+                save_reasoning(checked)
+            except OSError as error:
+                self.model_status.setText("Could not save, so this lasts only until JazAI closes: %s" % error)
+
+        self.reasoning_box.toggled.connect(toggled)
+        layout.addWidget(self.reasoning_box)
 
     def set_model_busy(self, busy, text=None):
         self.model_check_button.setEnabled(not busy)
@@ -1265,7 +1289,7 @@ class JazAIWindow(QMainWindow):
             if text.startswith("Downloaded."):
                 self.zim_downloads.cancel.hide()        # nothing left to cancel while it is read
 
-        worker = self.run_voice_task(work, done, failed)
+        worker = self.zim_worker = self.run_voice_task(work, done, failed)
         worker.progress.connect(report)
 
     def stop_download(self):
@@ -1314,7 +1338,7 @@ class JazAIWindow(QMainWindow):
                 "<i style='color:#aaaaaa'>%s</i>" % ui_text.markup(
                     "JazAI is still starting its AI and memory services. Your message is answered as soon as they are ready.")
             )
-        self.chat_display.append(thinking_line())
+        self.chat_display.append(thinking_line(self.engine.should_think(message)))
         self.send_button.setEnabled(False)
 
         self.set_hud("thinking")
@@ -1336,7 +1360,8 @@ class JazAIWindow(QMainWindow):
     def remove_thinking_message(self):
         # Not simply the last line: a reminder, a timer or a finished command can have written below it meanwhile.
         block = self.chat_display.document().lastBlock()
-        while block.isValid() and block.text() != QTextDocumentFragment.fromHtml(thinking_line()).toPlainText():
+        waiting = [QTextDocumentFragment.fromHtml(thinking_line(through)).toPlainText() for through in (False, True)]
+        while block.isValid() and block.text() not in waiting:
             block = block.previous()
         if not block.isValid():
             return
@@ -1790,6 +1815,12 @@ class JazAIWindow(QMainWindow):
     def known_action(self, task):
         """Whether a fixed rule handles this task. Only looks: nothing is run or saved."""
         name = self.engine.persona_settings["name"]
+        rules = lambda text: JazAIWindow.fixed_rule(self, text)
+        return rules(task) or understand.request(task, rules, name) != task
+
+    def fixed_rule(self, task):
+        """known_action for the words exactly as given."""
+        name = self.engine.persona_settings["name"]
         states = home.load()["entities"]
         return bool(help_tools.asked(task, name) or subtasks.parse(task, name) is not None
                     or obsidian_write.parse(task, name) is not None or skills.recognises(task, name)
@@ -1824,7 +1855,16 @@ class JazAIWindow(QMainWindow):
                 self.last_command_reply = "Stopped. %d task%s not started." % (left, "" if left == 1 else "s")
                 self.say("JazAI", "#8fd694", self.last_command_reply)
                 return True
-        if help_tools.asked(message, name):
+        queue = getattr(self, "task_queue", None)
+        if queue is not None and queue.active() and not getattr(self, "listing_tasks", False) \
+                and task_list.asks_to_continue(message):
+            self.say("You", "#79b8ff", message)
+            self.last_command_reply = queue.status()
+            self.say("JazAI", "#8fd694", self.last_command_reply)
+            return True
+        # what the rules read; the handlers still get, show and log what was typed
+        asked = understand.request(message, lambda text: JazAIWindow.fixed_rule(self, text), name)
+        if help_tools.asked(asked, name):
             self.say("You", "#79b8ff", message)
             self.last_command_reply = help_tools.text()
             self.say("JazAI", "#8fd694", self.last_command_reply)     # shown, not read aloud: it is long
@@ -1835,42 +1875,42 @@ class JazAIWindow(QMainWindow):
             self.last_command_reply = "Stopping after the step I am on."
             self.say("JazAI", "#8fd694", self.last_command_reply)
             return True
-        job = subtasks.parse(message, name)
+        job = subtasks.parse(asked, name)
         if job is not None:
             return self.handle_subtasks(message, job)
-        note = obsidian_write.parse(message, name)
+        note = obsidian_write.parse(asked, name)
         if note is not None:
             return self.handle_note(message, note)
-        reminder = reminders.parse(message, datetime.now(), name)
+        reminder = reminders.parse(asked, datetime.now(), name)
         if reminder is None or reminder.kind != "add":      # "remind me ... to add milk to my list at 5" stays a reminder
-            listed = skills.list_answer(message, name)
+            listed = skills.list_answer(asked, name)
             if listed is not None:
                 return self.handle_skill(message, listed)
         if reminder is not None:
             return self.handle_reminder(message, reminder)
-        question = agenda.parse(message, datetime.now(), name)
+        question = agenda.parse(asked, datetime.now(), name)
         if question is not None:
             return self.handle_calendar(message, question)
-        change = home_actions.parse(message, home.load()["entities"], home_actions.load_control()["control"],
+        change = home_actions.parse(asked, home.load()["entities"], home_actions.load_control()["control"],
                                     name)
         if change is not None:
             return self.handle_home_action(message, change)
-        asked_home = home.parse(message, home.load()["entities"], name)
+        asked_home = home.parse(asked, home.load()["entities"], name)
         if asked_home is not None:
             return self.handle_home(message, asked_home)
-        site = teardown.parse(message)
+        site = teardown.parse(asked)
         if site is not None:
             return self.handle_teardown(message, site)
-        guide = guide_lookup.parse(message, name)
+        guide = guide_lookup.parse(asked, name)
         if guide is not None:
             return self.handle_guide(message, guide)
-        lookup = web_lookup.parse(message, name)
+        lookup = web_lookup.parse(asked, name)
         if lookup is not None:
             return self.handle_web_lookup(message, lookup)
-        reply = skills.answer(message, name)
+        reply = skills.answer(asked, name)
         if reply is not None:
             return self.handle_skill(message, reply)
-        action = commands.parse(message, commands.load_targets(), name)
+        action = commands.parse(asked, commands.load_targets(), name)
         if action is None:
             return False
 

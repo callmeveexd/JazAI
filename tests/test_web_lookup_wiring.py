@@ -22,8 +22,8 @@ class Source(unittest.TestCase):
     def test_hooks_are_in_place_in_the_right_order(self):
         self.assertIn("from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library", SOURCE)
         self.assertIn("window.add_web_controls", (ROOT / "src/app/ui/settings_page.py").read_text(encoding="utf-8"))
-        order = [SOURCE.index(text) for text in ("reminders.parse(message", "agenda.parse(message", "teardown.parse(message",
-                                                  "web_lookup.parse(message", "commands.parse(message")]
+        order = [SOURCE.index(text) for text in ("reminders.parse(asked", "agenda.parse(asked", "teardown.parse(asked",
+                                                  "web_lookup.parse(asked", "commands.parse(asked")]
         self.assertEqual(order, sorted(order))      # reminders, calendar and teardown win over lookups; lookups win over commands
 
     def test_the_fetcher_never_asks_from_a_worker_thread(self):
