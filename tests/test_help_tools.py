@@ -5,8 +5,9 @@ import unittest
 from datetime import datetime
 from unittest import mock
 
-from app.core import (agenda, commands, guide_lookup, help_tools, home, home_actions, obsidian_write, reminders,
+from app.core import (wiki_practice, agenda, commands, guide_lookup, help_tools, home, home_actions, obsidian_write, reminders,
                       skills, subtasks, teardown, web_lookup, zim_library)
+from app.core import learned
 
 ENTITIES = {"light.kitchen": "Kitchen light", "lock.front_door": "Front door"}
 
@@ -22,7 +23,7 @@ class HelpTests(unittest.TestCase):
         now = datetime(2026, 1, 5, 9, 0)
         parsers = (subtasks.parse, lambda s: subtasks.asks_to_stop(s) or None, lambda s: obsidian_write.parse(s), lambda s: reminders.parse(s, now), lambda s: agenda.parse(s, now),
                    lambda s: home_actions.parse(s, ENTITIES, set(ENTITIES)), lambda s: home.parse(s, ENTITIES),
-                   teardown.parse, guide_lookup.parse, web_lookup.parse,
+                   teardown.parse, guide_lookup.parse, web_lookup.parse, learned.command, wiki_practice.parse,
                    lambda s: commands.parse(s, {"apps": {"notepad": "notepad.exe"}}))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

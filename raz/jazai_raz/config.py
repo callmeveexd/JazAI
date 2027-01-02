@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import threading
 from pathlib import Path
+
+from jazai_raz import purpose
 
 _lock = threading.Lock()
 
@@ -35,7 +38,7 @@ def default_model(gb=None) -> str:
 
 
 def load() -> dict:
-    out = {"web_port": 3930, "board_port": 3920, "model": default_model(), "pc_host": "", "pc_port": 3920, "pc_token": "", "web_key": ""}
+    out = {"name": "JazAI Raz", "uses": list(purpose.DEFAULT_USES), "links": ["wifi", "ethernet"], "web_port": 3930, "board_port": 3920, "model": default_model(), "pc_host": "", "pc_port": 3920, "pc_token": "", "web_key": ""}
     try:
         data = json.loads(config_file().read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -45,7 +48,33 @@ def load() -> dict:
     for key, value in out.items():
         if isinstance(data.get(key), type(value)):
             out[key] = data[key]
+    out["name"] = clean_name(out["name"])
+    out["uses"] = purpose.working(purpose.USES, out["uses"])
+    out["links"] = purpose.working(purpose.LINKS, out["links"])
     return out
+
+
+def clean_name(name) -> str:
+    return " ".join("".join(c for c in str(name or "") if c.isprintable()).split())[:40] or "JazAI Raz"
+
+
+def take_setup(data) -> dict:
+    """The choices made in the JazAI Imager, from the file it puts on the card. Saves and returns the settings."""
+    if not isinstance(data, dict) or data.get("v") != 1:
+        raise ValueError("this is not a setup file from the JazAI Imager")
+    s = load()
+    s["name"] = clean_name(data.get("name"))
+    s["uses"] = purpose.working(purpose.USES, data.get("uses"))
+    s["links"] = purpose.working(purpose.LINKS, data.get("links"))
+    if isinstance(data.get("model"), str) and re.fullmatch(r"[A-Za-z0-9][\w.:/-]{0,79}", data["model"]):
+        s["model"] = data["model"]
+    token = data.get("pc_token")
+    if isinstance(token, str) and re.fullmatch(r"[\w-]{20,100}", token):
+        s.update(pc_token=token, pc_host="", pc_port=3920)          # the address is found on the network
+    if isinstance(data.get("web_key"), str) and re.fullmatch(r"[\w-]{12,60}", data["web_key"]):
+        s["web_key"] = data["web_key"]                              # the Imager showed it to you
+    save(s)
+    return s
 
 
 def save(settings: dict) -> None:

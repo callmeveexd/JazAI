@@ -12,7 +12,7 @@ import time
 from aiohttp import web
 
 from app.core import companion
-from jazai_raz import DESCRIPTION, VERSION, config, pclink
+from jazai_raz import DESCRIPTION, VERSION, config, held, pclink, purpose
 
 MAX_FAILS, FAIL_WINDOW, LOCK_FOR = 5, 600.0, 900.0
 
@@ -26,6 +26,7 @@ PAGE = """<!DOCTYPE html>
   <div id="chat" aria-live="polite"></div>
   <form id="ask"><input id="text" maxlength="1000" placeholder="Ask JazAI" autocomplete="off"><button>Send</button></form>
   <form id="pair"><input id="code" inputmode="numeric" maxlength="6" placeholder="6-digit code from a companion"><button>Pair</button></form>
+  <details><summary>What this Raz does</summary><div id="uses"></div></details>
 </main>
 <script src="/app.js"></script></body></html>
 """ % DESCRIPTION
@@ -34,6 +35,8 @@ STYLE = """body{font:16px system-ui,sans-serif;background:#0f1114;color:#e8ecf0;
 h1{color:#46bec8;margin:0}#about,#status{color:#8b949e}form{display:flex;gap:8px;margin:12px 0}
 input{flex:1;padding:10px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:inherit;min-width:0}
 button{padding:10px 16px;border:0;border-radius:8px;background:#46bec8;color:#06222a;font-weight:600}
+label{display:block;margin:10px 0}label small{display:block;color:#8b949e;margin-left:28px}input[type=checkbox]{flex:none;width:18px;height:18px;vertical-align:middle;margin-right:8px}
+summary{cursor:pointer;color:#8b949e}
 #chat p{white-space:pre-wrap;padding:8px 12px;border-radius:10px;background:#161b22}#chat p.me{background:#1d3a40}
 """
 
@@ -50,7 +53,20 @@ async function refresh() {
   try {
     const s = await call("/api/status");
     $("login").hidden = true; $("app").hidden = false;
-    $("status").textContent = (s.pc === "on" ? "PC is on: it answers." : s.pc === "off" ? "PC is off: the Pi answers." : "No PC paired: the Pi answers.") + " Companions connected: " + s.companions;
+    const alone = s.uses.some(u => u.key === "home" && u.on) ? "the Pi answers." : "nobody answers (Home base is off).";
+    $("status").textContent = s.name + ". " + (s.pc === "on" ? "PC is on: it answers." : s.pc === "off" ? "PC is off: " + alone : "No PC paired: " + alone)
+      + " Companions connected: " + s.companions + (s.held ? ". Waiting for the PC's memory: " + s.held : "")
+      + (s.code ? ". To pair with the PC at " + s.pc_found + ", type " + s.code + " in JazAI there: Settings > Internet Access > Companion." : "");
+    if (!$("uses").childElementCount) s.uses.forEach(u => {
+      const l = document.createElement("label"), c = document.createElement("input"), d = document.createElement("small");
+      c.type = "checkbox"; c.checked = u.on; c.disabled = !u.ready; c.dataset.key = u.key;
+      d.textContent = u.what + (u.ready ? "" : " Not ready yet."); l.append(c, u.name, d); $("uses").append(l);
+      c.onchange = async () => {
+        try { const a = await call("/api/uses", {uses: [...$("uses").querySelectorAll("input:checked")].map(x => x.dataset.key)}); if (a.restart) alert("Saved. Home base changes after Raz restarts."); }
+        catch (err) { c.checked = !c.checked; alert(err.message); }
+        refresh();
+      };
+    });
   } catch (e) { $("login").hidden = false; $("app").hidden = true; }
 }
 $("login").onsubmit = async e => { e.preventDefault(); try { await call("/login", {key: $("key").value}); $("key").value = ""; refresh(); } catch (err) { alert(err.message); } };
@@ -82,7 +98,8 @@ def host_allowed(host_header, names=None) -> bool:
 
 
 class Page:
-    def __init__(self, brain, server, load=config.load, clock=time.time):
+    def __init__(self, brain, server, load=config.load, clock=time.time, line=None, save=config.save, memories=held):
+        self.line, self._save, self._held = line, save, memories
         self.brain, self.server, self._load, self._clock = brain, server, load, clock
         self._secret = secrets.token_bytes(32)      # sign-ins end when Raz restarts
         self._fails = {}
@@ -143,8 +160,13 @@ class Page:
         s = self._load()
         pc = "none"
         if s["pc_token"]:
-            pc = "on" if await pclink.reachable(s["pc_host"], s["pc_port"]) else "off"
-        return web.json_response({"version": VERSION, "pc": pc, "model": s["model"], "companions": self.server.connections if self.server else 0})
+            pc = "on" if s["pc_host"] and await pclink.reachable(s["pc_host"], s["pc_port"]) else "off"
+        uses = s.get("uses", purpose.DEFAULT_USES)
+        return web.json_response({
+            "name": s.get("name", "JazAI Raz"), "held": self._held.count(),
+            "uses": [{"key": k, "name": n, "what": w, "ready": r, "on": k in uses} for k, (n, w, r) in purpose.USES.items()],
+            "code": self.line.code if self.line else "", "pc_found": self.line.pc_found if self.line else "",
+            "version": VERSION, "pc": pc, "model": s["model"], "companions": self.server.connections if self.server else 0})
 
     async def ask(self, request):
         text = str((await self._body(request)).get("text") or "").strip()[:companion.MAX_SAY_CHARS]
@@ -155,6 +177,15 @@ class Page:
         except Exception as error:
             return web.json_response({"error": str(error)}, status=502)
         return web.json_response({"reply": reply, "source": self.brain.last_source})
+
+    async def uses(self, request):
+        chosen = (await self._body(request)).get("uses")
+        if not isinstance(chosen, list):
+            return web.json_response({"error": "bad request"}, status=400)
+        s = self._load()
+        before, s["uses"] = s["uses"], purpose.working(purpose.USES, chosen)
+        self._save(s)
+        return web.json_response({"ok": True, "restart": ("home" in before) != ("home" in s["uses"])})
 
     async def pair(self, request):
         code = str((await self._body(request)).get("code") or "").strip()
@@ -177,6 +208,7 @@ class Page:
         app.router.add_get("/api/status", self.status)
         app.router.add_post("/api/ask", self.ask)
         app.router.add_post("/api/pair", self.pair)
+        app.router.add_post("/api/uses", self.uses)
         return app
 
 

@@ -20,6 +20,18 @@ The AI model does not rewrite these answers. Say "find a zim for ..." when nothi
 
 The **Browser** page shows web pages and `.zim` articles as plain text.
 
+## Practice questions
+
+"practice from wiki" (or "practice 5 questions from wiki about rivers") takes sentences from your own `.zim`
+files and saved wiki articles, asks the AI model about them and checks the answers with plain rules. It runs only
+when you ask, asks 3 questions unless you say otherwise (at most 10), and downloads nothing. "stop practice" ends it.
+The same run is in `tools/practice_wiki.py`.
+
+This does not retrain the model. What it did not get right is kept on this computer, marked unverified, with the
+sentence, archive name, licence and attribution. A later question that clearly asks the same thing gets that one
+sentence added to the prompt as reference data, at most 500 characters in all. "show practice" lists the results
+and "clear practice" removes them. A definition is never marked wrong, and unclear answers count as "not sure".
+
 For ZIM import, install the optional dependency:
 `py -m pip install -r requirements-knowledge-library.txt` (from source), or for the installed copy, in PowerShell:
 `& "$env:LOCALAPPDATA\Programs\JazAI\venv\Scripts\python.exe" -m pip install -r "$env:LOCALAPPDATA\Programs\JazAI\app\requirements-knowledge-library.txt"`.

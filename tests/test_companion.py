@@ -70,7 +70,7 @@ class Settings(unittest.TestCase):
     def test_round_trip_and_bad_file(self):
         with tempfile.TemporaryDirectory() as d:
             os.environ["LOCALAPPDATA"] = d
-            self.assertEqual(c.load_settings(), {"enabled": False, "network": False, "devices": {}, "port": 3920, "remote": False, "remote_port": 3921})
+            self.assertEqual(c.load_settings(), {"enabled": False, "network": False, "devices": {}, "raz_jobs": True, "port": 3920, "remote": False, "remote_port": 3921})
             c.save_settings({"enabled": True, "network": True, "devices": {"a": {"name": "n", "hash": "h"}}})
             self.assertEqual(c.load_settings()["devices"]["a"]["hash"], "h")
             c.settings_file().write_text("garbage")

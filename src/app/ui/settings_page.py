@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
                                QScrollArea, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from app.core import commands, safe_files, zim_library, updater
+from app.core import commands, examples, safe_files, zim_library, updater
 from app.core import platform_support as plat
 
 TABS = ("Voice / Persona", "Internet Access", "Wiki", "Folder Access", "About")
@@ -206,10 +206,46 @@ def _about(window, layout):
     window.add_model_controls(layout)
 
 
+# ------------------------------------------------------------ example bank
+def _examples(window, layout):
+    _heading(layout, "Your own chat examples",
+             "Optional. Pick a text file with lines starting Q: and A: (or a JSON list). A copy stays on this "
+             "computer, and a close match may be shown to the model to guide how it answers.")
+    status = window.examples_status = QLabel()
+    status.setWordWrap(True)
+
+    def refresh():
+        status.setText("Imported examples: %d" % examples.imported_count())
+
+    def add():
+        path, _filter = QFileDialog.getOpenFileName(window, "Choose your chat examples", "",
+                                                    "Text or JSON (*.txt *.json)")
+        if not path:
+            return
+        try:
+            examples.import_file(path)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(window, "Not imported", str(error))
+        refresh()
+
+    def remove():
+        try:
+            examples.remove_imported()
+        except OSError as error:
+            QMessageBox.warning(window, "Not removed", str(error))
+        refresh()
+
+    _button(layout, "Import examples...", add)
+    _button(layout, "Remove imported examples", remove)
+    layout.addWidget(status)
+    refresh()
+
+
 def build(window) -> QTabWidget:
     tabs = QTabWidget()
     tabs.setStyleSheet(STYLE)
-    fill = ((window.add_voice_controls, window.add_persona_controls, window.add_avatar_controls),
+    fill = ((window.add_voice_controls, window.add_persona_controls, window.add_avatar_controls,
+             lambda layout: _examples(window, layout)),
             (window.add_web_controls, window.add_companion_controls, window.add_calendar_controls,
              window.add_home_controls),
             (lambda layout: _wiki(window, layout),), (lambda layout: _folders(window, layout),),

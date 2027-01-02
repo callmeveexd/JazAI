@@ -1,0 +1,5 @@
+The JazAI Imager starts esptool (esptool.exe), a separate program by Espressif Systems and contributors, to write companion
+boards. esptool is free software under the GNU General Public License, version 2 or later. It is used unchanged
+(version 5.7.0). Source code and the full licence text: https://github.com/espressif/esptool/tree/v5.7.0
+
+The JazAI Imager itself is under JazAI's MIT licence.

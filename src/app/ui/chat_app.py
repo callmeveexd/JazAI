@@ -51,9 +51,13 @@ from app.ui import companion_network_panel
 from app.core import reminders
 from app.core import teardown
 from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library
+from app.core import helper_link
+from app.core import wiki_practice
 from app.core import task_list
 from app.core import cannot
 from app.core import understand
+from app.core import verify_math
+from app.core import followup
 from app.ui.task_queue import TaskQueue
 from app.ui import web_research_panel
 from app.ui.browser_page import BrowserPage, DownloadRow
@@ -62,6 +66,7 @@ from app.core import agenda
 from app.core import platform_support as plat
 from app.core import home
 from app.core import home_actions
+from app.core import learned
 from app.core import obsidian
 from app.core import obsidian_write
 from datetime import datetime
@@ -1698,7 +1703,7 @@ class JazAIWindow(QMainWindow):
         listing, self.listing_tasks = getattr(self, "listing_tasks", False), False   # this is not a task of the list
         self.companion_asking, self.silent_next_reply = future, future is not None   # a device speaks its own answer
         try:
-            handled = self.try_command(message)
+            handled = followup.handle(self, message, future is not None)
             return handled, future is not None and self.companion_asking is None
         finally:
             self.companion_asking, self.silent_next_reply = before
@@ -1758,6 +1763,67 @@ class JazAIWindow(QMainWindow):
         self.speak_reply(reply)
         return True
 
+    # ---- practice questions from your own wiki articles: only when you ask ----
+    def handle_practice(self, message, request):
+        self.say("You", "#79b8ff", message)
+        kind, count, topic = request
+        stop = getattr(self, "practice_stop", None)
+        if getattr(self, "companion_asking", None) is not None:
+            reply = "Practice is run from JazAI on the PC."
+        elif kind == "stop":
+            if stop is None:
+                reply = "No practice is running."
+            else:
+                stop.set()
+                reply = "Stopping practice. A question already with the model is thrown away."
+        elif kind == "clear":
+            if stop is not None:
+                stop.set()
+            try:
+                reply = "Removed %d practice results." % wiki_practice.clear()
+            except OSError as error:
+                reply = "I could not remove the practice results: " + str(error)
+        elif kind == "show":
+            reply = wiki_practice.show()
+        elif stop is not None:
+            reply = "Practice is already running. To end it, type \"stop practice\"."
+        else:
+            reply = ("Practising with up to %d questions from your own articles. Each can take a while, and a chat "
+                     "message waits for the one in progress. To end, type \"stop practice\"." % count)
+            JazAIWindow.start_practice(self, count, topic)
+        self.last_command_reply = reply
+        self.say("JazAI", "#8fd694", reply)
+        return True
+
+    def start_practice(self, count, topic):
+        stop = self.practice_stop = threading.Event()
+        library = getattr(self, "knowledge_library", None)
+        ready, relay = self.services_ready, self.task_result
+
+        def stopped():
+            return stop.is_set() or CLOSING.is_set()
+
+        def note(text):
+            keep = getattr(self, "last_answer", "")     # progress is not what "save that" means
+            self.say("JazAI", "#8fd694", text)
+            self.last_answer = keep
+
+        def work(_progress):
+            ready.wait(600)
+            # Through the window's signal, which cannot miss a message sent before anyone listens.
+            return wiki_practice.run(self.engine.complete, library, zim_library.archives(library), count, topic,
+                                     lambda text: relay.emit(note, text), stopped)
+
+        def done(text):
+            self.practice_stop = None
+            note(text)
+
+        def failed(error):
+            self.practice_stop = None
+            note("Practice did not finish: " + error)
+
+        self.run_voice_task(work, done, failed)
+
     # ---- sub tasks: one job split into steps for the local model; text only, nothing is run ----
     def handle_subtasks(self, message, job):
         self.say("You", "#79b8ff", message)
@@ -1773,11 +1839,16 @@ class JazAIWindow(QMainWindow):
         else:
             stop = self.subtask_stop = threading.Event()
             reply = "I will split this into sub tasks and work through them. On this computer that can take several minutes."
+            raz = JazAIWindow.raz_for_jobs(self)
+            if raz is not None:
+                reply = "I will split this into sub tasks and give them to %s, so you can keep chatting here. It can take several minutes." % raz.helpers.names()[0]
             ready = self.services_ready
 
             def work(progress):
                 ready.wait(600)
-                return subtasks.run(job, self.engine.complete, progress, lambda: stop.is_set() or CLOSING.is_set())
+                ask = self.engine.complete if raz is None else helper_link.either(
+                    lambda: JazAIWindow.raz_for_jobs(self), self.engine.complete, verify_math.annotate, progress)
+                return subtasks.run(job, ask, progress, lambda: stop.is_set() or CLOSING.is_set())
 
             def done(result):
                 self.subtask_stop = None
@@ -1806,11 +1877,40 @@ class JazAIWindow(QMainWindow):
         note(reply)
         return True
 
+    def raz_for_jobs(self):
+        """The companion server when a paired Raz may take sub tasks now, else None."""
+        server = getattr(self, "companion_server", None)
+        if server is None or not server.settings.get("raz_jobs", True) or not server.helpers.ready():
+            return None
+        return server
+
     def handle_skill(self, message, reply):
         self.say("You", "#79b8ff", message)
         self.last_command_reply = reply
         self.say("JazAI", "#8fd694", reply)
         self.speak_reply(reply.split("\n")[0])
+        return True
+
+    def handle_learned(self, message, kind):
+        """See, clear or fill what was learned about how you like answers. Only on this computer."""
+        self.say("You", "#79b8ff", message)
+        show = lambda text: self.say("JazAI", "#8fd694", text)
+        if getattr(self, "companion_asking", None) is not None:
+            reply = "Please ask that in JazAI on the PC."
+        elif kind == "show":
+            reply = learned.describe(saving_allowed(self))
+        elif kind == "clear":
+            reply = learned.clear()
+        elif not saving_allowed(self):
+            reply = "Observation Lock is on, so I did not read your saved chats."
+        else:
+            reply = "Reading your saved chats..."
+            self.run_voice_task(
+                lambda _progress: learned.import_saved(
+                    self.engine.hindsight_url, self.engine.bank_id, lambda: saving_allowed(self) and not CLOSING.is_set()),
+                show, lambda _error: show("I could not read your saved chats."))
+        self.last_command_reply = reply
+        show(reply)
         return True
 
     def known_action(self, task):
@@ -1823,7 +1923,8 @@ class JazAIWindow(QMainWindow):
         """known_action for the words exactly as given."""
         name = self.engine.persona_settings["name"]
         states = home.load()["entities"]
-        return bool(help_tools.asked(task, name) or subtasks.parse(task, name) is not None
+        return bool(learned.command(task) or help_tools.asked(task, name) or wiki_practice.parse(task, name) is not None
+                    or subtasks.parse(task, name) is not None
                     or obsidian_write.parse(task, name) is not None or skills.recognises(task, name)
                     or reminders.parse(task, datetime.now(), name) is not None
                     or agenda.parse(task, datetime.now(), name) is not None
@@ -1840,8 +1941,17 @@ class JazAIWindow(QMainWindow):
         self.task_queue.add(tasks)
         return True
 
-    def try_command(self, message):
+    def read_request(self, message):
+        """What the rules read; the handlers still get, show and log what was typed."""
         name = self.engine.persona_settings["name"]
+        return understand.request(message, lambda text: JazAIWindow.fixed_rule(self, text), name)
+
+    def try_command(self, message, meant=None):
+        """meant: the full request that a follow-up such as "again" stands for (see followup.py)."""
+        name = self.engine.persona_settings["name"]
+        kind = learned.command(meant or message)
+        if kind is not None:
+            return self.handle_learned(message, kind)
         if not getattr(self, "listing_tasks", False):
             # a device cannot answer the question boxes a list may open, but it can stop one
             if getattr(self, "companion_asking", None) is None:
@@ -1864,8 +1974,7 @@ class JazAIWindow(QMainWindow):
             self.last_command_reply = queue.status()
             self.say("JazAI", "#8fd694", self.last_command_reply)
             return True
-        # what the rules read; the handlers still get, show and log what was typed
-        asked = understand.request(message, lambda text: JazAIWindow.fixed_rule(self, text), name)
+        asked = meant or JazAIWindow.read_request(self, message)
         if help_tools.asked(asked, name):
             self.say("You", "#79b8ff", message)
             self.last_command_reply = help_tools.text()
@@ -1877,6 +1986,9 @@ class JazAIWindow(QMainWindow):
             self.last_command_reply = "Stopping after the step I am on."
             self.say("JazAI", "#8fd694", self.last_command_reply)
             return True
+        practice = wiki_practice.parse(asked, name)
+        if practice is not None:
+            return self.handle_practice(message, practice)
         job = subtasks.parse(asked, name)
         if job is not None:
             return self.handle_subtasks(message, job)
@@ -1949,7 +2061,8 @@ class JazAIWindow(QMainWindow):
                     reply = commands.execute(action)
                     if action.kind == "timer":
                         seconds = action.seconds
-                        QTimer.singleShot(seconds * 1000, lambda s=seconds: self.timer_done(s))
+                        alarm = self.last_alarm = followup.Alarm()
+                        QTimer.singleShot(seconds * 1000, lambda s=seconds, a=alarm: a.cancelled or self.timer_done(s))
                     commands.log_command(label, message, "ran", words=saving_allowed(self))
                 except Exception as error:
                     reply = "I could not do that: " + str(error)
@@ -2620,7 +2733,7 @@ class JazAIWindow(QMainWindow):
             return
         self.stop_companion()
         backend = companion.AppBackend(
-            self.companion_ask_blocking, lambda: self.engine.persona_settings["name"], voice_client
+            self.companion_ask_blocking, lambda: self.engine.persona_settings["name"], voice_client, self.engine.remember_from
         )
         self.companion_server = companion.CompanionServer(backend, settings, self.companion_desk)
         if self.companion_server.start():
@@ -2653,6 +2766,9 @@ class JazAIWindow(QMainWindow):
         self.companion_box.setChecked(settings["enabled"])
         self.companion_network_box = QCheckBox("Allow devices on my network (needed for a real board)")
         self.companion_network_box.setChecked(settings["network"])
+        self.companion_raz_box = QCheckBox("Let a paired JazAI Raz work on sub tasks")
+        self.companion_raz_box.setChecked(settings["raz_jobs"])
+        self.companion_raz_box.toggled.connect(self.companion_settings_changed)
         self.companion_box.toggled.connect(self.companion_settings_changed)
         self.companion_network_box.toggled.connect(self.companion_settings_changed)
         self.companion_code_label = QLabel("To pair: start pairing on the device (or the simulator). It shows a 6-digit code. Type it here.")
@@ -2667,7 +2783,7 @@ class JazAIWindow(QMainWindow):
         simulator.clicked.connect(self.companion_open_simulator)
         forget = QPushButton("Forget all paired devices")
         forget.clicked.connect(self.companion_forget)
-        for widget in (heading, info, self.companion_box, self.companion_network_box, self.companion_status,
+        for widget in (heading, info, self.companion_box, self.companion_network_box, self.companion_raz_box, self.companion_status,
                        self.companion_code_label, self.companion_code_input, pair, simulator, forget):
             layout.addWidget(widget)
         self.companion_network_panel = companion_network_panel.CompanionNetworkPanel(self.companion_settings_changed, self)
@@ -2785,7 +2901,7 @@ class JazAIWindow(QMainWindow):
         except OSError as error:
             self.companion_status.setText("Could not save the companion settings, so nothing was changed: %s" % error)
             saved = companion.load_settings()       # show what is really in force
-            for box, key in ((self.companion_box, "enabled"), (self.companion_network_box, "network")):
+            for box, key in ((self.companion_box, "enabled"), (self.companion_network_box, "network"), (self.companion_raz_box, "raz_jobs")):
                 box.blockSignals(True)
                 box.setChecked(saved[key])
                 box.blockSignals(False)
@@ -2795,6 +2911,7 @@ class JazAIWindow(QMainWindow):
         settings = companion.load_settings()
         settings["enabled"] = self.companion_box.isChecked()
         settings["network"] = self.companion_network_box.isChecked()
+        settings["raz_jobs"] = self.companion_raz_box.isChecked()
         if not self.save_companion_settings(settings):
             return
         self.stop_companion()
@@ -2883,6 +3000,8 @@ class JazAIWindow(QMainWindow):
         CLOSING.set()
         if getattr(self, "zim_stop", None) is not None:
             self.zim_stop.set()             # so the half-downloaded file is removed
+        if getattr(self, "practice_stop", None) is not None:
+            self.practice_stop.set()
         if getattr(self, "sprite_window", None) is not None:
             self.sprite_window.remember_position()
             self.sprite_window.close()

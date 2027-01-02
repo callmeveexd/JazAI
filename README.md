@@ -65,7 +65,8 @@ JazAI starts Ollama and Hindsight for you if they are not running. The first sta
 **Connect a device**
 - **Companion link (PC side)**: a small Wi-Fi device can use JazAI as its brain. Off by default, pairs with a 6-digit code the device shows, and a simulator on your PC stands in for real hardware. Firmware for two Waveshare boards, the round ESP32-S3-Touch-AMOLED-1.75C and the ESP32-S3-Touch-AMOLED-2.06 watch, is included as a first version (one file for both boards), not yet tested on real hardware ([firmware](firmware/JazAI_Companion/README.md), [docs/companion.md](docs/companion.md)).
 - **Talk to JazAI from Home Assistant**: Assist can send questions to JazAI over the companion link ([home-assistant/README.md](home-assistant/README.md)).
-- **JazAI Raz**: a Raspberry Pi as a home base for JazAI. Never run on a real Pi yet ([raz/README.md](raz/README.md)).
+- **JazAI Raz**: a Raspberry Pi that pairs with your PC, takes sub tasks from it and answers while it is off. Never run on a real Pi yet ([raz/README.md](raz/README.md)).
+- **JazAI Imager**: makes Raz memory cards and sets up companion boards, each with its own purpose. Not tried with a real card or board yet ([imager/README.md](imager/README.md)).
 
 ## Pages
 

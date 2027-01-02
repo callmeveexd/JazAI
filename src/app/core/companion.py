@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from app.core import companion_net, companion_ui, companion_discovery, safe_files
+from app.core import companion_net, companion_ui, companion_discovery, helper_link, safe_files
 from app.core import platform_support as plat
 
 PORT = 3920
@@ -78,13 +78,14 @@ def _patiently(action, tries=8, pause=0.05):
 
 
 def load_settings() -> dict:
-    out = {"enabled": False, "network": False, "devices": {}, "port": PORT, "remote": False, "remote_port": REMOTE_PORT}
+    out = {"enabled": False, "network": False, "devices": {}, "raz_jobs": True, "port": PORT, "remote": False, "remote_port": REMOTE_PORT}
     try:
         with _file_lock:
             text = _patiently(lambda: settings_file().read_text(encoding="utf-8-sig"))
         data = json.loads(text)
         out["enabled"] = bool(data.get("enabled", False))
         out["network"] = bool(data.get("network", False))
+        out["raz_jobs"] = bool(data.get("raz_jobs", True))
         out["port"] = companion_net.valid_port(data.get("port", PORT)) or PORT
         out["remote_port"] = companion_net.valid_port(data.get("remote_port", REMOTE_PORT)) or REMOTE_PORT
         if out["remote_port"] == out["port"]:
@@ -109,6 +110,7 @@ def save_settings(settings: dict) -> None:
     path = settings_file()
     text = json.dumps({"enabled": bool(settings.get("enabled")),
                        "network": bool(settings.get("network")),
+                       "raz_jobs": bool(settings.get("raz_jobs", True)),
                        "port": companion_net.valid_port(settings.get("port", PORT)) or PORT,
                        "remote": bool(settings.get("remote")),
                        "remote_port": companion_net.valid_port(settings.get("remote_port", REMOTE_PORT)) or REMOTE_PORT,
@@ -194,6 +196,8 @@ class PairingDesk:
 class Backend:
     """What the server needs from the rest of JazAI. The app supplies the real one."""
 
+    role = "pc"                     # a Raz looking for your PC must not pick another Raz
+
     def assistant_name(self) -> str:
         return "JazAI"
 
@@ -206,6 +210,10 @@ class Backend:
     def synthesize(self, text: str):
         """Return (sample_rate, pcm16 bytes) or None when speech is not available."""
         return None
+
+    def keep_memories(self, items, device):
+        """What you told a Raz while this PC was off: [{"text", "when"}]. True once they are stored."""
+        return False
 
 
 def new_loop():
@@ -306,6 +314,7 @@ class CompanionServer:
         self.discovery_bound = None
         self.discovery_error = None
         self._discovery = None
+        self.helpers = helper_link.Helpers()       # paired Raz devices that take sub tasks
         self._live = {}                    # connected, paired devices: connection -> its send function
         self._sockets = set()              # every open connection, paired or not
         self._serving = None
@@ -444,7 +453,7 @@ class CompanionServer:
 
     async def _info(self, request):
         from aiohttp import web
-        return web.json_response({"jazai": "companion", "protocol": 1})
+        return web.json_response({"jazai": "companion", "protocol": 1, "role": getattr(self.backend, "role", "pc")})
 
     # -- pairing helpers (called from the app)
     def forget_devices(self):
@@ -458,7 +467,20 @@ class CompanionServer:
             digest = hash_token(token)
         except UnicodeEncodeError:
             return False
-        return self._known(digest)
+        return self._known(digest) or self._paired_by_the_imager(digest)
+
+    def _paired_by_the_imager(self, digest):
+        """The JazAI Imager pairs a Raz by adding it to the settings file while JazAI may be running."""
+        if self._save is not save_settings:
+            return False
+        saved = load_settings()
+        if saved.get("unreadable"):
+            return False
+        for key, info in saved["devices"].items():
+            if secrets.compare_digest(info["hash"], digest):
+                self.settings["devices"][key] = info
+                return True
+        return False
 
     def _known(self, digest):
         return any(secrets.compare_digest(info["hash"], digest) for info in self.settings["devices"].values())
@@ -468,7 +490,8 @@ class CompanionServer:
         self.settings["devices"][secrets.token_hex(4)] = {"name": name, "hash": hash_token(token)}
         try:
             if self._save is save_settings:         # only the devices are ours to change: the rest may be newer in the file
-                self._save(dict(load_settings(), devices=self.settings["devices"]))
+                saved = load_settings()
+                self._save(dict(saved, devices={**saved["devices"], **self.settings["devices"]}))
             else:
                 self._save(self.settings)
         except OSError as error:                    # paired until JazAI restarts, better than a device that waits for ever
@@ -545,17 +568,26 @@ class CompanionServer:
                 await ws.send_str(json.dumps(dict(fields, type=kind)))
 
         # hello
-        try:
-            first = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
-        except asyncio.TimeoutError:
-            await ws.close(code=4001, message=b"no hello")
-            return ws
-        hello = None
-        if first.type == WSMsgType.TEXT and len(first.data) <= MAX_TEXT_MESSAGE:
+        for turn in range(2):
             try:
-                hello = json.loads(first.data)
-            except (ValueError, RecursionError):
-                hello = None
+                first = await asyncio.wait_for(ws.receive(), HELLO_TIMEOUT)
+            except asyncio.TimeoutError:
+                await ws.close(code=4001, message=b"no hello")
+                return ws
+            hello = None
+            if first.type == WSMsgType.TEXT and len(first.data) <= MAX_TEXT_MESSAGE:
+                try:
+                    hello = json.loads(first.data)
+                except (ValueError, RecursionError):
+                    hello = None
+            if turn or remote or not isinstance(hello, dict) or hello.get("type") != "prove":
+                break
+            # A Raz that found this PC by asking the network checks that it is the one it is paired with, before it
+            # sends its token. The answer says nothing to anybody who does not hold a token.
+            here = request.transport.get_extra_info("sockname") if request.transport else None
+            hashes = [info["hash"] for info in load_settings()["devices"].values()] if self._save is save_settings else []
+            hashes = list(dict.fromkeys(hashes + [info["hash"] for info in self.settings["devices"].values()]))
+            await send("proof", macs=[helper_link.proof(h, hello.get("nonce"), here[0] if here else "") for h in hashes[:50]])
         if not isinstance(hello, dict) or hello.get("type") != "hello":
             await send("error", message="Say hello first.")
             await ws.close(code=4002)
@@ -565,6 +597,7 @@ class CompanionServer:
 
         def leave():
             self._live.pop(ws, None)
+            self.helpers.leave(ws)
             if state.pop("counted", False):
                 self.connections = max(0, self.connections - 1)
 
@@ -595,6 +628,8 @@ class CompanionServer:
                 await refuse()
                 return ws
             await welcome()
+            if not remote:
+                self.helpers.join(ws, hello, send)
         elif remote:
             self._guard.fail()                  # nobody pairs over the internet: pairing is done on your own network
             await refuse()
@@ -720,7 +755,7 @@ class CompanionServer:
                         else:
                             state["audio"].extend(message.data)
                 elif message.type == WSMsgType.TEXT:
-                    if len(message.data) > MAX_TEXT_MESSAGE:
+                    if len(message.data) > (helper_link.MAX_MESSAGE if self.helpers.knows(ws) else MAX_TEXT_MESSAGE):
                         continue
                     try:
                         data = json.loads(message.data)
@@ -751,6 +786,10 @@ class CompanionServer:
                     elif kind == "stop":
                         state["cancel"] = True
                         await send("state", value="idle")
+                    elif kind in ("job_done", "job_failed"):
+                        self.helpers.finished(ws, data)
+                    elif kind == "memories" and self.helpers.knows(ws):
+                        asyncio.ensure_future(self._keep_memories(send, data, self.helpers.name(ws))).add_done_callback(_quietly)
                     elif kind == "ping":
                         await send("pong", **clock_fields())
                 elif message.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
@@ -763,6 +802,33 @@ class CompanionServer:
             self._pending.pop(state.get("pending_key"), None)
             leave()
         return ws
+
+    async def _keep_memories(self, send, data, device):
+        items = helper_link.clean_memories(data.get("items"))
+        try:
+            kept = bool(items) and await in_thread(self.backend.keep_memories, items, device)
+        except Exception as error:
+            print("Memories from %s were not stored:" % device, error)
+            kept = False
+        await send("memories_kept" if kept else "memories_held", id=str(data.get("id") or "")[:40])
+
+    # -- work for a paired Raz (called from the app, never from the server's own thread)
+    def run_job(self, instructions, request, timeout=helper_link.JOB_TIMEOUT):
+        """One model call on a paired Raz. Raises helper_link.NoHelper when none can do it: use this PC instead."""
+        loop = self._loop
+        if loop is None or not loop.is_running() or not self.helpers.ready():
+            raise helper_link.NoHelper("no Raz is connected")
+        working = self.helpers.run(instructions, request)
+        try:
+            future = asyncio.run_coroutine_threadsafe(working, loop)
+        except RuntimeError:
+            working.close()
+            raise helper_link.NoHelper("the companion link stopped") from None
+        try:
+            return future.result(timeout)
+        except (concurrent.futures.TimeoutError, concurrent.futures.CancelledError):
+            future.cancel()
+            raise helper_link.NoHelper("Raz took too long") from None
 
     # -- messages the app pushes to every connected device
     def broadcast(self, kind, **fields):
@@ -801,7 +867,8 @@ class AppBackend(Backend):
     """Connects the companion server to JazAI: `ask(text)` runs the normal chat and
     commands, `voice` is app.core.voice_client (hearing and speaking)."""
 
-    def __init__(self, ask, name, voice):
+    def __init__(self, ask, name, voice, keep_memories=None):
+        self._keep = keep_memories
         self._ask = ask
         self._name = name
         self._voice = voice
@@ -820,3 +887,6 @@ class AppBackend(Backend):
 
     def synthesize(self, text):
         return self._voice.synthesize(text)
+
+    def keep_memories(self, items, device):
+        return bool(self._keep and self._keep(items, device))

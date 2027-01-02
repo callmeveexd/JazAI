@@ -18,7 +18,10 @@ of this file in place of "$jazai\app\tools\reasoning_check.py": PYTHONPATH still
 Without PYTHONPATH, the app next to this file is tested.
 
 Options: --model NAME (default: the model chosen in Settings), --quick, --timeout SECONDS
-(for each request; default: JazAI's own limits).
+(for each request; default: JazAI's own limits), --port NUMBER.
+--no-think asks the questions only without thinking, which is far quicker.
+--comprehension asks a different set instead, about understanding what is wanted (several requests,
+a format, a correction, an unclear request), without thinking; report: comprehension-check.log.
 
 This measures the model behind JazAI's instructions. In the app, some sums and commands are
 answered by built-in skills without asking the model.
@@ -120,6 +123,49 @@ QUESTIONS = [
 ]
 
 
+def in_order(*patterns):
+    """All of them are in the reply, in this order."""
+    def check(reply):
+        return bool(re.search(".*".join(patterns), plain(reply).lower(), re.S))
+    return check
+
+
+def one_word(expected):
+    def check(reply):
+        return bool(re.fullmatch(r"\W*%s\W*" % expected, plain(reply).lower()))
+    return check
+
+
+def items(wanted):
+    """Exactly this many list entries: the marked lines, or every line when none is marked."""
+    def check(reply):
+        lines = [line.strip() for line in reply.splitlines() if line.strip()]
+        marked = [line for line in lines if re.match(r"(?:\d+[.)]|[-*\u2022])\s+\S", line)]
+        return len(marked or [line for line in lines if not line.endswith(":")]) == wanted
+    return check
+
+
+def asks_back(reply):
+    return "?" in reply and len(reply.split()) <= 50
+
+
+# (name, kind, question, check, earlier messages of the conversation)
+COMPREHENSION = [
+    ("two-asks", "in order", "What is 9 times 6? And what is the capital of France?",
+     in_order(r"\b54\b", r"\bparis\b"), ()),
+    ("three-asks", "in order", "Tell me the colour of a ripe banana, then tell me what 15 minus 8 is, "
+     "then tell me which month comes after March.", in_order(r"\byellow\b", r"\b(?:7|seven)\b", r"\bapril\b"), ()),
+    ("one-word", "format", "In one word, what is the opposite of hot?", one_word("cold"), ()),
+    ("list-three", "format", "List 3 fruits.", items(3), ()),
+    ("list-four", "format", "Give me a list of 4 animals that can fly.", items(4), ()),
+    ("correction", "follow-up", "That's wrong. Try again.", in_order(r"\b42\b"),
+     (("What is 17 plus 25?", "17 plus 25 is 32."),)),
+    ("follow-up", "follow-up", "And which of the two lives in the sea?", in_order(r"\bwhale\b"),
+     (("Which is bigger, a whale or a mouse?", "A whale is much bigger than a mouse."),)),
+    ("unclear", "ask back", "Can you fix it?", asks_back, ()),
+]
+
+
 class _Unused:
     """Stands in for the memory client and the Knowledge Library: nothing is read, stored or started."""
 
@@ -164,8 +210,10 @@ def say(text=""):
     print(text.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
-def ask(engine, question, thinking):
+def ask(engine, question, thinking, history=()):
     engine.reset_conversation()
+    for said, answered in history:
+        engine.note_exchange(said, answered)
     engine.think, engine.thought = thinking, False
     started = time.perf_counter()
     try:
@@ -175,9 +223,9 @@ def ask(engine, question, thinking):
     return reply, error, time.perf_counter() - started
 
 
-def summary(results, modes):
+def summary(results, modes, questions=QUESTIONS):
     rows = ["", "%-11s %-11s" % ("question", "kind") + "".join(" %-18s" % ("think " + mode) for mode in modes)]
-    for name, kind, *_ in QUESTIONS:
+    for name, kind, *_ in questions:
         cells = {r["mode"]: r for r in results if r["name"] == name}
         if cells:
             rows.append("%-11s %-11s" % (name, kind) + "".join(
@@ -210,11 +258,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Measure the local model's reasoning with JazAI's own request.")
     parser.add_argument("--model")
     parser.add_argument("--quick", action="store_true", help="ask 4 questions instead of all")
+    parser.add_argument("--no-think", action="store_true", help="ask only without thinking")
+    parser.add_argument("--comprehension", action="store_true",
+                        help="ask the understanding questions instead, without thinking")
     parser.add_argument("--timeout", type=float, help="seconds allowed for each request")
     parser.add_argument("--port", type=int, default=11434, help="Ollama's port on 127.0.0.1")
     args = parser.parse_args(argv)
     if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be more than 0")
+    if args.quick and args.comprehension:
+        parser.error("--quick is for the reasoning questions; --comprehension always asks all of its own")
 
     # A proxy set on this computer must never see these requests.
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
@@ -241,8 +294,9 @@ def main(argv=None):
             say("The model %s is not in Ollama. Get it with:  ollama pull %s   or pick another with --model." % (model, model))
             return 2
 
-        modes = ["off", "on"]
-        header = ["JazAI reasoning check, " + time.strftime("%Y-%m-%d %H:%M"),
+        modes = ["off"] if args.no_think or args.comprehension else ["off", "on"]
+        title = "comprehension" if args.comprehension else "reasoning"
+        header = ["JazAI %s check, " % title + time.strftime("%Y-%m-%d %H:%M"),
                   "Model: %s    App: %s (%s)" % (model, updater.current_version(),
                                                  Path(module.__file__).resolve().parents[3])]
         if not hasattr(module.JazAIEngine, "_thought_answer"):
@@ -257,13 +311,14 @@ def main(argv=None):
             say(str(error))
             return 2
 
-        questions = [q for q in QUESTIONS if q[4] or not args.quick]
+        questions = COMPREHENSION if args.comprehension else [q for q in QUESTIONS if q[4] or not args.quick]
         results = []
-        path = platform_support.local_dir() / "logs" / "reasoning-check.log"
+        path = platform_support.local_dir() / "logs" / (title + "-check.log")
         try:
-            for index, (name, _, question, check, _) in enumerate(questions, 1):
+            for index, (name, _, question, check, extra) in enumerate(questions, 1):
+                history = extra if args.comprehension else ()
                 for mode in modes:
-                    reply, error, seconds = ask(engine, question, mode == "on")
+                    reply, error, seconds = ask(engine, question, mode == "on", history)
                     verdict = "PASS" if reply and check(reply) else "FAIL"
                     fell_back = mode == "on" and not engine.thought
                     results.append({"name": name, "mode": mode, "question": question, "reply": reply,
@@ -274,7 +329,7 @@ def main(argv=None):
         except KeyboardInterrupt:
             header.append("Stopped early with Ctrl+C.")
             say("Stopped.")
-        table = summary(results, modes)
+        table = summary(results, modes, questions)
         for line in table:
             say(line)
         try:

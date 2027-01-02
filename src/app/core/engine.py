@@ -2,15 +2,21 @@
 import re
 import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor
+from datetime import datetime
 
 import requests
 from aiohttp import ClientResponseError
 from hindsight_client import Hindsight
 from app.core.knowledge_library import KnowledgeLibrary
+from app.core import comprehend
+from app.core import examples
+from app.core import learned
 from app.core import persona
 from app.core import skill_app
+from app.core import tidy_reply
 from app.core import updater
 from app.core import verify_math
+from app.core import wiki_practice
 from app.core import wiki_tool
 from app.core import zim_library
 from app.core import memory_profile
@@ -25,6 +31,7 @@ THINK_TIMEOUT_SECONDS = 120
 # Looking something up needs no language model, so a reply never waits longer than this for it.
 MEMORY_LOOKUP_TIMEOUT_SECONDS = 45
 MEMORY_CLOSE_SECONDS = 5
+EXTRA_PROMPT_CAP = 700    # characters added for one message by comprehension, practice, learning and examples
 
 # Whole messages of greetings and thanks: nothing to look up, and saved ones crowd out real memories.
 _SMALL_TALK = re.compile(
@@ -409,6 +416,28 @@ MEMORY:
 
             return False
 
+    def remember_from(self, items, device):
+        """What you told a Raz while this PC was off. True only when every one of them was handed to the memory service."""
+        if not self.observation_enabled:
+            return False
+        scope = memory_profile.make_scope(device=device)
+        try:
+            self.initialize_memory_bank()
+            for item in items:
+                when = datetime.fromtimestamp(item["when"]).astimezone()
+                self.memory.retain(
+                    bank_id=self.bank_id,
+                    content=memory_profile.event_text(item["text"], when, scope),
+                    context=memory_profile.event_context(scope),
+                    timestamp=when,
+                    tags=memory_profile.scope_tags(scope),
+                    retain_async=True
+                )
+            return True
+        except Exception as error:
+            print("Memory storage warning:", error)
+            return False
+
     def note_learned(self, what):
         """Remembers that something was added to the Knowledge Library. Nothing is stored under Observation Lock."""
         if not self.observation_enabled:
@@ -547,6 +576,29 @@ MEMORY:
                 + memory_context
             )
 
+        # What JazAI adds for this one message, most useful first. A small model slows down and loses
+        # its way with a long prompt, so the total is capped and what does not fit is left out.
+        shape = comprehend.hint(user_message, self.conversation)        # from the typed words only
+        practised = ""
+        try:
+            practised = wiki_practice.context_for(user_message)
+        except Exception as error:
+            print("Practice retrieval warning:", error)
+        if practised:
+            practised = "\n\n" + practised
+        # Nothing learned is read under Observation Lock. Local file: no lookup and no model call.
+        noted = learned.prompt_block(user_message) if sent_unlocked and self.observation_enabled else ""
+        # Spoken replies are short whatever the shape of the question.
+        shown = "" if self.reply_will_be_spoken else examples.hint(user_message, self.conversation)
+        room = EXTRA_PROMPT_CAP
+        kept = []
+        for extra in (shape, practised, noted, shown):
+            fits = len(extra) <= room
+            kept.append(extra if fits else "")
+            room -= len(extra) if fits else 0
+        shape, practised, noted, shown = kept
+        system_message += noted + practised + shown + shape
+
         messages = [
             {
                 "role": "system",
@@ -589,8 +641,9 @@ MEMORY:
             raise RuntimeError(
                 "The AI model (%s) sent an empty reply. Please try again." % self.model
             )
-        answer = verify_math.annotate(answer, user_message)
+        answer = verify_math.annotate(tidy_reply.tidy(answer, user_message), user_message)
 
+        replied = bool(self.conversation)
         self.conversation.append({
             "role": "user",
             "content": user_message
@@ -607,6 +660,10 @@ MEMORY:
 
         if on_answer is not None:
             on_answer(answer)
+
+        # Before the memory service, which can take long or be down.
+        if sent_unlocked and self.observation_enabled and not small_talk:
+            learned.learn(user_message, replied)
 
         # Explicit storage is allowed only when unlocked.
         if sent_unlocked and self.observation_enabled and not small_talk and not self.remember(user_message):
@@ -633,7 +690,7 @@ MEMORY:
         answer = _without_thinking(answer) if isinstance(answer, str) else ""
         if not answer:
             raise RuntimeError("The AI model (%s) sent an empty reply to a sub task." % self.model)
-        return verify_math.annotate(answer.strip(), request)
+        return verify_math.annotate(tidy_reply.tidy(answer.strip(), request), request)
 
     def note_exchange(self, user_message, answer):
         """Keeps a finished job in this conversation, so that you can ask about it next."""

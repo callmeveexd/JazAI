@@ -7,7 +7,7 @@ from collections import OrderedDict
 import requests
 
 from app.core import companion, persona
-from jazai_raz import config, pclink
+from jazai_raz import config, held, pclink
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 KEEP_MESSAGES = 10
@@ -21,8 +21,11 @@ def _flat(text):
 class Brain(companion.Backend):
     """What the board server and the web page both talk to."""
 
-    def __init__(self, load=config.load, link=pclink, post=requests.post):
-        self._load, self._link, self._post = load, link, post
+    role = "raz"
+
+    def __init__(self, load=config.load, link=pclink, post=requests.post, memories=held):
+        self._load, self._link, self._post, self._held = load, link, post, memories
+        self._model = threading.Lock()     # one request at a time: two at once on a Pi would both take for ever
         self._lock = threading.Lock()
         self._history = []
         self._heard = OrderedDict()        # transcript -> the PC's finished answer
@@ -69,7 +72,32 @@ class Brain(companion.Backend):
                 return done.reply
             except pclink.PcOffline:
                 pass
-        return self.ask_local(text, s["model"])
+        uses = s.get("uses", ["home"])
+        if "home" not in uses:
+            raise RuntimeError("your PC is off, and answering without it is switched off on this Raz (Home base)")
+        reply = self.ask_local(text, s["model"])
+        if "memory" in uses:
+            try:
+                self._held.add(text)
+            except OSError as error:
+                print("Could not keep that for the PC's memory:", error, flush=True)
+        return reply
+
+    def job(self, instructions, request):
+        """A sub task from the PC. Not part of any conversation here, and nothing of it is kept."""
+        return self._ask_model(self._load()["model"], [{"role": "system", "content": instructions}, {"role": "user", "content": request}], 840)
+
+    def _ask_model(self, model, messages, timeout):
+        try:
+            with self._model:
+                answer = self._post(OLLAMA_URL, json={"model": model, "messages": messages, "stream": False, "think": False}, timeout=timeout)
+            answer.raise_for_status()
+            reply = str(answer.json()["message"]["content"]).strip()
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            raise RuntimeError("the model on the Pi did not answer (is Ollama running, and was %s downloaded?): %s" % (model, error)) from None
+        if not reply:
+            raise RuntimeError("the model on the Pi sent an empty answer")
+        return reply
 
     def ask_local(self, text, model):
         system = ("You are JazAI, a helpful assistant running on a small Raspberry Pi while the person's PC is off. "
@@ -78,14 +106,7 @@ class Brain(companion.Backend):
         with self._lock:
             history = list(self._history)
         messages = [{"role": "system", "content": system}] + history + [{"role": "user", "content": text}]
-        try:
-            answer = self._post(OLLAMA_URL, json={"model": model, "messages": messages, "stream": False, "think": False}, timeout=300)
-            answer.raise_for_status()
-            reply = str(answer.json()["message"]["content"]).strip()
-        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-            raise RuntimeError("the model on the Pi did not answer (is Ollama running, and was %s downloaded?): %s" % (model, error)) from None
-        if not reply:
-            raise RuntimeError("the model on the Pi sent an empty answer")
+        reply = self._ask_model(model, messages, 300)
         with self._lock:
             self._history = (history + [{"role": "user", "content": text}, {"role": "assistant", "content": reply}])[-KEEP_MESSAGES:]
         self.last_source = "pi"

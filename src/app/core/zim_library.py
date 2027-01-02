@@ -109,6 +109,11 @@ def search(query: str, files: list, limit: int = 5) -> list:
     return hits
 
 
+def sample(archive, limit: int) -> list:
+    """[{path, title}] of a few articles picked at random."""
+    return _helper(archive, "--sample", "--limit", str(limit))
+
+
 def read(archive, path: str) -> dict:
     result = _helper(archive, "--read=" + path)
     if not result:

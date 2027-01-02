@@ -6,6 +6,32 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+### Added
+
+- "practice from wiki": JazAI asks its model questions made from wiki articles you already have, checks the answers against the article, and keeps what it missed to help with a closely matching question later. Also tools/practice_wiki.py. The model is not retrained. Not yet tried with a real model, a real .zim archive or on Windows.
+
+## [0.2.9] - 2027-01-02
+
+Tested with automated tests on Linux, not yet on Windows, a real Raspberry Pi or a real board.
+
+### Added
+
+- Matching examples of how people ask things are shown to the AI model. You can import your own in Settings.
+- With conversation saving on, JazAI learns your answer preferences and corrections. Ask "what have you learned about me" to see or clear them.
+- "practice from wiki" quizzes the AI model from wiki articles you already have.
+- Follow-ups are understood: "and 20% of that?", "make it 10 minutes", "again", and an answer to a question JazAI just asked.
+- The AI model gets a short note about what a message is asking for, such as several questions, a wanted length, or a wrong last answer.
+- tools/reasoning_check.py has --comprehension and --no-think.
+- **JazAI Imager**, a Windows program that makes a ready Raz memory card from the official Raspberry Pi OS, already paired with JazAI on your PC, and that writes and sets up companion boards. You choose a purpose for each device and can switch every part on or off ([imager/README.md](imager/README.md)).
+- **JazAI Raz works for your PC**: sub tasks go to a paired Raz, and this PC takes over if Raz drops out. Switch it off in Settings > Internet Access > Companion.
+- **Raz finds your PC by itself** over Wi-Fi, a router, a cable straight into the PC, or USB-C, and finds it again when its address changes. It checks that it is really your PC before it sends its key.
+- **Raz shares memory**: what you tell it while the PC is off goes into the PC's memory later, if conversation saving is on there.
+- Each Raz has its own choices, on its web page or with `jazai-raz use`.
+
+### Changed
+
+- Model replies lose greetings, filler, closing offers and raw math code. Text you ask JazAI to write is left alone.
+
 ## [0.2.8] - 2027-01-01
 
 ### Changed

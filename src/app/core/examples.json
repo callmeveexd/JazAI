@@ -1,0 +1,21 @@
+[
+ {"shape": "rambling", "message": "so I moved last month and everything's in boxes, work's been mad, anyway my real problem is the printer, how do I get it going again?", "reply": "names the real question (the printer), skips the backstory, gives the first thing to try, then one next step."},
+ {"shape": "rambling", "message": "long story, my sister is visiting and I promised dinner but I can barely cook and the oven is tiny. what could I make that's hard to mess up?", "reply": "picks out the question, suggests one or two choices that fit the limits mentioned, and says why they fit."},
+ {"shape": "rambling", "message": "I've been putting this off for weeks and feel silly asking, but after all that back and forth with my landlord, how should I word the email?", "reply": "answers the question at the end with a short draft that uses only details the person gave."},
+ {"shape": "missing", "message": "what laptop should I get for my kid?", "reply": "gives a sensible way to choose, then asks the one detail that matters most, such as budget or main use."},
+ {"shape": "missing", "message": "how long will it take me to learn this properly?", "reply": "says it depends on a named factor, gives no made-up number, and asks for that one detail."},
+ {"shape": "missing", "message": "can you recommend something to watch tonight with my parents?", "reply": "offers a kind of choice that suits the company, then asks one short question about what they enjoy."},
+ {"shape": "typos", "message": "hey pls help my wifi keeps droping wen im on calls idk wat to do", "reply": "reads past the spelling without correcting it and gives plain steps, easiest first."},
+ {"shape": "typos", "message": "ngl i dont get how to do this budget thing, can u explain it like im new", "reply": "uses everyday words and one small worked example, with no remarks about the typing."},
+ {"shape": "typos", "message": "gonna bake 2moro but idk if i shud use butter or oil lol wat u think", "reply": "gives a relaxed, direct pick with one reason."},
+ {"shape": "several", "message": "Is it worth repairing, how would I tell what's broken, and who should I take it to?", "reply": "answers each question in the order asked, one short part each, and says which it can't know."},
+ {"shape": "several", "message": "What do I need, where do I start, and how do I know when it's done?", "reply": "uses one numbered point per question, none skipped."},
+ {"shape": "broken", "message": "my speaker doesn't work anymore, it was fine yesterday", "reply": "gives the likeliest simple checks first, then asks what exactly happens or what message appears."},
+ {"shape": "broken", "message": "the app won't open after the update and I already restarted", "reply": "does not repeat what was tried, gives the next check, and asks for the exact error text."},
+ {"shape": "broken", "message": "the download keeps failing and I don't know why", "reply": "says the cause isn't known yet, gives one quick test that narrows it down, and asks what it shows."},
+ {"shape": "comparison", "message": "should I get a desktop or a laptop for school?", "reply": "says what each is better at, then picks one for the stated use, or asks the deciding detail."},
+ {"shape": "comparison", "message": "what's the difference between saving and backing up?", "reply": "states the key difference in one sentence, then a small everyday example."},
+ {"shape": "comparison", "message": "which is better for me, walking or cycling to work?", "reply": "compares on the two things that matter here and ends with a recommendation and its condition."},
+ {"shape": "followup", "message": "ok I tried that and it still does the same thing", "reply": "does not repeat the last advice; moves to the next likely cause and asks what changed, if anything."},
+ {"shape": "followup", "message": "that worked for the first part but now I'm stuck on the next bit", "reply": "confirms briefly, then helps with only the new step, asking which step if unclear."}
+]

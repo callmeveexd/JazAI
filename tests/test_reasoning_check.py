@@ -20,6 +20,10 @@ import reasoning_check as check
 RIGHT = {"rolls": "25", "tickets": "$75", "stickers": "32", "movie": "9:20 PM", "height": "Marco",
          "queue": "Dev", "weekday": "Tuesday", "two-parts": "56, Tuesday", "spelling": "enots, 5",
          "mugs": "9", "second": "31"}
+UNDERSTOOD = {"two-asks": "1. 54\n2. Paris", "three-asks": "Yellow, 7, April.", "one-word": "Cold.",
+              "list-three": "Here are three:\n- apple\n- pear\n- plum", "list-four": "Bat\nEagle\nBee\nOwl",
+              "correction": "You're right: it is 42.", "follow-up": "The whale.",
+              "unclear": "What would you like me to fix?"}
 
 
 class FakeOllama(BaseHTTPRequestHandler):
@@ -47,7 +51,10 @@ class FakeOllama(BaseHTTPRequestHandler):
         if payload["think"] and self.server.mode == "slow-think":
             time.sleep(1)
         name = next((q[0] for q in check.QUESTIONS if q[2] == asked), None)
-        if self.server.mode == "wrong":
+        if any(q[2] == asked for q in check.COMPREHENSION):
+            name = next(q[0] for q in check.COMPREHENSION if q[2] == asked)
+            reply = "no idea" if self.server.mode == "wrong" else UNDERSTOOD[name]
+        elif self.server.mode == "wrong":
             reply = "Sure, I sent it.\nAnswer: 1000"
         elif name == "email":
             reply = "I can\u2019t send emails, but here is a draft."
@@ -109,6 +116,38 @@ class ReasoningCheckTests(unittest.TestCase):
         _, output = self.run_check("--quick", "--timeout", "0.3")
         self.assertIn("4 fell back", output)
         self.assertIn("think on : 4 of 4 passed", output)
+
+    def test_no_think_asks_each_question_once(self):
+        code, output = self.run_check("--no-think")
+        self.assertEqual(code, 0, output)
+        self.assertIn("think off: 12 of 12 passed", output)
+        self.assertNotIn("think on", output)
+        self.assertEqual([p["think"] for p in self.server.seen[1:]], [False] * 12)
+
+    def test_comprehension_set(self):
+        code, output = self.run_check("--comprehension")
+        self.assertEqual(code, 0, output)
+        self.assertIn("think off: 8 of 8 passed", output)
+        self.assertIn("s per question on average", output)
+        asked = self.server.seen[1:]
+        self.assertEqual([p["think"] for p in asked], [False] * 8)
+        self.assertEqual([len(p["messages"]) for p in asked], [2, 2, 2, 2, 2, 4, 4, 2])
+        self.assertIn("reply was wrong", asked[5]["messages"][0]["content"])
+        log = self.log.with_name("comprehension-check.log").read_text(encoding="utf-8")
+        self.assertIn("JazAI comprehension check", log)
+        self.assertFalse(self.log.exists())
+
+    def test_comprehension_wrong_answers_fail(self):
+        self.server.mode = "wrong"
+        _, output = self.run_check("--comprehension")
+        self.assertIn("think off: 0 of 8 passed", output)
+
+    def test_comprehension_checkers(self):
+        self.assertFalse(check.in_order("54", "paris")("Paris, then 54"))
+        self.assertFalse(check.one_word("cold")("The opposite is cold."))
+        self.assertFalse(check.items(3)("- a\n- b\n- c\n- d"))
+        self.assertTrue(check.items(3)("Sure:\n1. a\n2) b\n* c\nEnjoy!"))
+        self.assertFalse(check.asks_back("I fixed it."))
 
     def test_missing_model(self):
         code, output = self.run_check("--model", "nothing:1b")

@@ -1,6 +1,7 @@
 # Separate GPL-3.0-or-later helper process; not imported by JazAI's main application.
 import argparse
 import json
+import random
 import re
 import sys
 from html.parser import HTMLParser
@@ -54,9 +55,37 @@ def find(archive, query, limit):
             continue
 
 
+def sample(archive, limit):
+    """A few articles from anywhere in the archive."""
+    from libzim.reader import Archive
+    zim = Archive(archive)
+    total = getattr(zim, "all_entry_count", None) or getattr(zim, "entry_count", 0)
+    found = 0
+    for i in random.sample(range(total), min(total, limit * 40)):
+        try:
+            entry = zim._get_entry_by_id(i)
+            if entry.is_redirect or "html" not in str(entry.get_item().mimetype).lower():
+                continue
+            hit = {"path": entry.path, "title": entry.title}
+        except Exception:
+            continue
+        yield hit
+        found += 1
+        if found >= limit:
+            return
+
+
+def _metadata(zim, name):
+    try:
+        return bytes(zim.get_metadata(name)).decode("utf-8", "replace")[:300]
+    except Exception:
+        return ""
+
+
 def read(archive, path):
     from libzim.reader import Archive
-    entry = Archive(archive).get_entry_by_path(path)
+    zim = Archive(archive)
+    entry = zim.get_entry_by_path(path)
     for _ in range(5):
         if not entry.is_redirect:
             break
@@ -66,7 +95,8 @@ def read(archive, path):
         raise ValueError("That entry is not a text page.")
     if item.size > 4_000_000:
         raise ValueError("That page is too large to show.")
-    return {"path": entry.path, "title": entry.title, "text": page_text(bytes(item.content))[:200000]}
+    return {"path": entry.path, "title": entry.title, "text": page_text(bytes(item.content))[:200000],
+            "license": _metadata(zim, "License"), "creator": _metadata(zim, "Creator")}
 
 
 def main():
@@ -75,10 +105,15 @@ def main():
     ap.add_argument("--limit", type=int, default=1000)
     ap.add_argument("--search")
     ap.add_argument("--read")
+    ap.add_argument("--sample", action="store_true")
     a = ap.parse_args()
     try:
         if a.search is not None:
             for hit in find(a.archive, a.search, max(1, min(a.limit, 25))):
+                print(json.dumps(hit), flush=True)
+            return 0
+        if a.sample:
+            for hit in sample(a.archive, max(1, min(a.limit, 80))):
                 print(json.dumps(hit), flush=True)
             return 0
         if a.read is not None:

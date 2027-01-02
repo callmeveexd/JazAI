@@ -203,7 +203,8 @@ class HudHeader(QWidget):
             if self._token == token:
                 self.set_state("ready")
 
-        QTimer.singleShot(int(speaking_seconds(text) * 1000), back)
+        # With this widget as the timer's context, nothing fires after the window is closed.
+        QTimer.singleShot(int(speaking_seconds(text) * 1000), self, back)
 
     def set_view(self, mode, remember=False):
         self.view = "orb" if mode == "orb" else "ring"

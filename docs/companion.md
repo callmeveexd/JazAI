@@ -57,6 +57,12 @@ Text messages are JSON objects with a `type`; sound is sent as binary messages.
 | `{"type":"speak_end"}` | Speech finished. |
 | `{"type":"error","message":"..."}` | Something went wrong; the message is safe to show. |
 
+## A Raz as a companion
+
+[JazAI Raz](../raz/README.md) uses the same link and the same pairing. Its first message also carries `"role":"raz"`, its `name` and what it `uses` (`jobs`, `home`, `memory`); the connection then stays open for the messages described in `src/app/core/helper_link.py`: `job`, `job_done`, `job_failed`, `memories`, `memories_kept` and `memories_held`. A job is text for Raz's own model and its answer is text for you: neither is ever run as a command.
+
+Before `hello`, a device may send `{"type":"prove","nonce":"..."}`. JazAI answers `{"type":"proof","macs":[...]}`, one HMAC-SHA256 for each paired device over the nonce and JazAI's own address, keyed with the hash of that device's token. A Raz uses this to recognise its PC at a new address before it sends the token.
+
 ## Home screens
 
 The firmware has four home screens, **Face**, **Clock**, **Status** and **Words**, for the round Waveshare 1.75C board and the 2.06 watch. Swipe to change. They are drawn on the device from messages it already gets, plus the PC's time. Details: [the firmware README](../firmware/JazAI_Companion/README.md).

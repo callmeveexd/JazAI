@@ -6,7 +6,7 @@ JazAI runs on your computer. There are no accounts, no analytics and no crash re
 
 - Chats, memories (Hindsight), the Knowledge Library, reminders, settings and your calendar copies live in `%LOCALAPPDATA%\JazAI`.
 - The AI model runs in Ollama on your PC. Voice (hearing and speaking) runs on your PC; no audio leaves it.
-- With the Observation Lock on, new chat messages are not saved. Copying memories from another brain only happens when you pick them and confirm.
+- With the Observation Lock on, new chat messages are not saved. While it is off, JazAI also notes how you like answers, your words for things and your corrections in `config/learned.json` on this computer; type "what have you learned about me" to see it and "forget what you learned about me" to clear it. Copying memories from another brain only happens when you pick them and confirm.
 - Text from the model, a web page or a calendar event is only shown or read out. It can never start a command, reminder or website teardown; those are recognised by plain rules in what you type or say.
 
 ## Everything JazAI can contact
