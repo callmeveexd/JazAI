@@ -107,7 +107,8 @@ QUESTIONS = [
     ("weekday", "logic", "The day after tomorrow is Friday. What day was yesterday?" + ASK,
      only("tuesday", DAYS), False),
     ("two-parts", "in order", "Answer both, in order: first, what is 8 times 7? Second, which day comes "
-     "after Monday?" + ASK, product_then_day, True),
+     "after Monday? End your reply with a line that starts with 'Answer:' and gives both results.",
+     product_then_day, True),
     ("spelling", "in order", "Do both, in order: first write the word 'stone' backwards, then say how many "
      "letters it has." + ASK, backwards_then_count, False),
     ("mugs", "reading", "A shop has 14 red mugs and 9 blue mugs. It sells 5 red mugs. "
@@ -152,7 +153,9 @@ def make_engine(module, model, url):
     module.Hindsight = module.KnowledgeLibrary = _Unused
     try:
         # observation_enabled stays False, so respond() stores nothing.
-        return CheckEngine(model=model, ollama_url=url, bank_id="jazai-" + "0" * 32)
+        engine = CheckEngine(model=model, ollama_url=url, bank_id="jazai-" + "0" * 32)
+        engine.ollama_tags_url = url.rsplit("/", 1)[0] + "/tags"    # JazAI 0.2.7 built this address wrongly
+        return engine
     finally:
         module.Hindsight, module.KnowledgeLibrary = saved
 
@@ -229,7 +232,8 @@ def main(argv=None):
     try:
         try:
             installed = engine.check_ollama()
-        except (requests.RequestException, ValueError, KeyError, TypeError):
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            say("Details: %s" % error)
             say("Ollama is not running (nothing usable answered on 127.0.0.1:%d). Open JazAI or start Ollama, "
                 "then run this again." % args.port)
             return 2

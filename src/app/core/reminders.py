@@ -372,7 +372,7 @@ def parse(text: str, now: datetime | None = None, name: str = "JazAI"):
         return None
     names = "|".join(sorted({re.escape("jazai"), re.escape(name.lower())}, key=len, reverse=True))
     body = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:(?:%s)[,\s]+)?" % names, "", raw, flags=re.I)
-    body = re.sub(r"^(?:please\s+|can you\s+|could you\s+|will you\s+|i (?:need|want) you to\s+(?=remind\b))+", "", body, flags=re.I)
+    body = re.sub(r"^(?:please\s+|pls\s+|plz\s+|can you\s+|could you\s+|will you\s+|i (?:need|want) you to\s+(?=remind\b))+", "", body, flags=re.I)
     body = re.sub(r"\b(?:tomorow|tommorow|tommorrow|tomorrrow|tomarrow|tmrw|tmr)\b", "tomorrow", body, flags=re.I)
     body = _reword(body, now)
     if re.fullmatch(r"(?:cancel|delete) (?:my |the )?(?:wake[ -]?up )?alarm[.!]?", body, flags=re.I):

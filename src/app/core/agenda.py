@@ -410,7 +410,7 @@ WEAK = re.compile(r"\b(what do i have|do i have anything|anything on|anything sc
 TIME_WORD = re.compile(r"\b(today|tonight|tomorrow|this week|next week|weekend|this (morning|afternoon|evening)|" + "|".join(WEEKDAYS) + r")\b")
 DENY = {"story", "stories", "poem", "joke", "write", "explain", "about", "history", "why", "essay", "code", "program",
         "make", "create", "build", "design", "define", "meaning", "word", "mean", "means", "export", "import", "sync",
-        "add", "delete", "remove", "change", "set", "connect", "share", "get", "fix", "open", "install", "dinner", "lunch", "breakfast", "eat", "food", "snack", "cook", "fridge"}
+        "add", "delete", "remove", "change", "set", "connect", "share", "get", "fix", "open", "install", "advice", "grammar", "sample", "good", "dinner", "lunch", "breakfast", "eat", "food", "snack", "cook", "fridge"}
 OPENERS = ("what", "what's", "whats", "show", "read", "tell", "do", "have", "any", "when", "list", "check", "am", "is", "are", "give")
 
 

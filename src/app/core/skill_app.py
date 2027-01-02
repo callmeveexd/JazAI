@@ -10,21 +10,18 @@ import re
 from app.core import updater
 
 FACTS = (
-    "About the JazAI app (use only these facts about it):\n"
-    "- From ordinary chat you cannot do actions, change settings or run anything. Never invent commands, buttons or "
-    "menus. For the list of real commands, tell the user to type .help tools. When you explain how to run one, write it like for example \"find zim for first aid\".\n"
+    "About the JazAI app (only these facts; do not repeat them unasked):\n"
+    "- From chat you cannot do actions, change settings or run anything. Never invent commands, buttons or menus. "
+    "Real commands: tell the user to type .help tools.\n"
     "- Pages: Chat, Brain, Settings, Knowledge Library, Browser.\n"
     "- Settings tabs: Voice / Persona, Internet Access (lookups, companion, calendar, home), Wiki (Kiwix permissions), "
     "Folder Access, About (updates, service status, model).\n"
     "- Changelog: Settings > About > What's new. Never guess changes.\n"
-    "- The Observation Lock button on the Chat page is locked by default: new conversation is not saved. Existing memory "
-    "may still be used.\n"
-    "- Internet lookups are off by default.\n"
-    "- The AI model runs on this computer in Ollama.\n"
-    "- Data on Windows: %LOCALAPPDATA%\\JazAI.\n"
-    "- Backup and Restore are in JazAI Setup (Start menu). Backup does not include the memory database.\n"
-    "- .zim files: you cannot list or download them. Never make up a list. The user types \"find zim for first aid\", "
-    "then \"download 1\". \"save wiki X\" keeps a Wikipedia article; \"what have you learned\" lists additions."
+    "- Observation Lock (Chat page) is on by default: new chat is not saved, existing memory may be used.\n"
+    "- Internet lookups are off by default. The model runs locally in Ollama.\n"
+    "- Windows data: %LOCALAPPDATA%\\JazAI. Backup/Restore: JazAI Setup (Start menu); backup omits the memory database.\n"
+    "- You cannot list or download .zim files; never make up a list. The user types \"find zim for first aid\", then "
+    "\"download 1\". \"save wiki X\" keeps a Wikipedia article; \"what have you learned\" lists additions."
 )
 
 _TEXT = {

@@ -15,8 +15,8 @@ from app.core import web_lookup, zim_library
 _IMPORTER = r".*\b(?:get|install|add|set ?up|command for|command to get)\b.*\bzim (?:import(?:er)?|reader|support)\b.*"
 _PATTERNS = [
     ("guide", r"(?:pull up|find|get|show|give|open|bring up)(?: me)? (?:a |the |some )?guide (?:on how to |how to |on |to |for |about )(?P<q>.+)"),
-    ("guide", r"(?:put together|make|write|create|give me)(?: me)? (?:a |an )?(?P<q>(?:[\w'-]+ ){1,4}guide(?: (?:on|to|for|about) .+)?)"),
-    ("howto", r"how (?:do (?:i|you|we) |to |can i )(?P<q>(?:start|light|build|make|put together|treat|purify|filter|tie|cook|fix|repair|disassemble|solder|unclog|survive|find|splint|grow|preserve) (?!.*\b(?:you|your|jazai)\b).+)"),
+    ("guide", r"(?:put together|make|write|create|give me)(?: me)? (?:a |an )?(?P<q>(?!.*\b(?:study|style|to being|for (?:my|new|our))\b)(?:[\w'-]+ ){1,4}guide(?: (?:on|to|for|about) .+)?)"),
+    ("howto", r"how (?:do (?:i|you|we) |to |can i )(?P<q>(?:start|light|build|make|put together|treat|purify|filter|tie|cook|fix|repair|disassemble|solder|unclog|survive|find|splint|grow|preserve) (?!.*\b(?:you|your|jazai|friends?|girlfriend|boyfriend|conversations?|happiness|confidence|therapist|money|sleep schedule|taste|someone|my code)\b).+)"),
     ("guide", r"(?:search|check) (?:my |the )?(?:zim(?: files?| archives?)?|library|offline files) (?:for|about) (?P<q>.+)"),
     ("guide", r"(?:search|look through)(?: for)? (?:my |the )?(?!(?:my|the|our|your|some|all|any) guides)(?P<q>(?:(?!for\b)[\w'-]+ ){1,3}?)guides"),
 ]

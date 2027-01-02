@@ -165,7 +165,7 @@ def _spoken_amounts(text: str) -> str:
 def _timer_seconds(text: str):
     total, found = 0.0, False
     text = _spoken_amounts(text)
-    pattern = r"(\d+(?:\.\d+)?|half|[a-z]+(?: five)?)\s*(?:and a half\s*)?(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b"
+    pattern = r"(\d+(?:\.\d+)?|half|forty five|[a-z]+)\s*(?:and a half\s*)?(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b"
     for number, unit in re.findall(pattern, text):
         if number == "half":
             value = 0.5
@@ -195,9 +195,9 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
     t = re.sub(r"^(please|can you|could you|will you)\s+", "", t)
     t = re.sub(r"\s+please$", "", t)
 
-    if re.fullmatch(r"(what time is it|what is the time|what's the time|what time is it now|tell me the time|the time|current time|do you have the time|do you know what time it is)( now| right now)?", t):
+    if re.fullmatch(r"(what time is it|what is the time|what's the time|what time is it now|what time is it rn|what is the current time|what's the current time|tell me the time|the time|current time|do you have the time|do you know what time it is)( now| right now)?", t):
         return Action("time")
-    if re.fullmatch(r"(what is |what's |tell me )?(the )?(today's |todays )?(date|day)( today| is it)?( today)?", t) or t in ("what day is today", "what day is it", "what is today's date", "what's today's date",
+    if re.fullmatch(r"(what is |what's |tell me )?(the )?(today's |todays )?(date|day)( today| is it)?( today)?", t) or t in ("what day is today", "what day is it", "what day of the week is it", "what is today's date", "what's today's date",
                                                                                                           "what day is it today", "what year is it", "what month is it"):
         return Action("date")
 
@@ -251,6 +251,9 @@ def parse(text: str, targets: dict | None = None, name: str = "JazAI"):
                               description="%s \"%s\"" % (label, name), value=targets[section][name])
         if m.group(1) not in ("open", "open up", "launch"):
             return None                 # "show me an example", "start over" and "go to bed" are ordinary chat
+        # "open to suggestions", "open your heart" and "launch was delayed" are talk, not a program to open
+        if re.match(r"(?:to|into|up|your|with|about|a|an|and|on|for|in)\b|(?:\S+ )?(?:is|was|are)\b", m.group(2)):
+            return None
         return Action("unknown", message="\"%s\" is not on my list. Add it to your commands list in Settings > Folder Access > Commands." % name)
     return None
 

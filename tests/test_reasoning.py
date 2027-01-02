@@ -136,12 +136,12 @@ class RequestTests(unittest.TestCase):
 
 class SettingTests(unittest.TestCase):
 
-    def test_on_by_default_and_saved(self):
+    def test_off_by_default_and_saved(self):
         model_settings.reasoning_file().unlink(missing_ok=True)
-        self.assertTrue(model_settings.load_reasoning())
-        model_settings.save_reasoning(False)
-        model_settings.save_model("qwen3.5:2b")
         self.assertFalse(model_settings.load_reasoning())
+        model_settings.save_reasoning(True)
+        model_settings.save_model("qwen3.5:2b")
+        self.assertTrue(model_settings.load_reasoning())
         model_settings.reasoning_file().unlink()
 
 

@@ -71,7 +71,7 @@ def parse(text: str, name: str = "JazAI"):
     if re.match(lead + r"save (?:that|this|your (?:last )?answer) (?:(?:to|in|into) (?:obsidian|my notes|my vault)|as a note)\s*(?:please)?\s*[.!]?\s*$", text, flags):
         return ("last", "")
     # Only clear wordings: "write a note to my landlord about..." is a request to compose, not to save.
-    match = re.match(lead + r"(?:(?:make|take|save|add) (?:me )?a note(?:\s*[:,-]|\s+(?:that|of|saying)\b)|note down\b\s*[:,-]?)\s*(.+?)\s*$", text, flags)
+    match = re.match(lead + r"(?:(?:make|take|save|add) (?:me )?a note(?:\s*[:,-]|\s+(?:that|(?<!add a note )(?<!add me a note )of|saying)\b)|note down\b\s*[:,-]?)\s*(.+?)\s*$", text, flags)
     return ("text", match.group(1)) if match else None
 
 

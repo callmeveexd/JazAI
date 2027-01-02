@@ -32,6 +32,22 @@ _SMALL_TALK = re.compile(
     r"(?: (?:there|jazai|so much|very much|a lot))?\b[\s,.!]*)+", re.I)
 
 
+# Messages that may be about this app: only they get skill_app.FACTS. Broad on purpose, as a missed one is worse.
+_ABOUT_APP = re.compile(
+    r"\b(?:jazai|apps?|settings?|buttons?|menus?|pages?|tabs?|commands?|updates?|upgrade|versions?|change ?log|(?:un)?lock(?:ed)?"
+    r"|observation|memory|memories|remember|brain|knowledge|library|wiki(?:pedia|s)?|zims?|kiwix|download|look ?ups?"
+    r"|look (?:it |this |that )?up|internet|web|offline|back(?:ed)? ?up|restore|(?:un)?install|models?|ollama|voice|speak"
+    r"|personality|avatar|folders?|files?|calendar|companion|home assistant|privacy|private|data|chats?|browser"
+    r"|what (?:can|do) you do|your name)\b|\.help|\.zim", re.I)
+
+
+def _about_app(message, conversation, name=""):
+    """Whether the message, or the one before it (for "where is that?"), is about the app."""
+    asked = [m["content"] for m in conversation if m["role"] == "user"][-1:] + [message]
+    name = (name or "").lower()
+    return any(_ABOUT_APP.search(text) or (name and name in text.lower()) for text in asked)
+
+
 # Messages that gain from reasoning first. Everything else is answered as fast as without it.
 # The start of a request: "plan", "why" or "debug" further inside a sentence is usually only talk about it.
 _ASKING = (r"(?:\A|[.?!;,]\s+)(?:(?:hey|hi|ok|okay|so|and|but|also|jazai|please|can you|could you|would you|will you"
@@ -179,7 +195,7 @@ class JazAIEngine:
         self.model = model
         self.ollama_url = ollama_url
         self.ollama_tags_url = (
-            ollama_url.rsplit("/", 2)[0] + "/tags"
+            ollama_url.rsplit("/", 1)[0] + "/tags"
         )
         self.hindsight_url = hindsight_url.rstrip("/")
         self.bank_id = bank_id
@@ -219,33 +235,18 @@ class JazAIEngine:
         self.memory_scope = memory_profile.default_scope()
         self.profile_applied = False
 
-        self.system_prompt = """
-You are JazAI, a helpful personal AI assistant.
+        self.system_prompt = """You are JazAI, a personal AI assistant running on this computer with Ollama.
 
-You operate locally, using an AI model that runs in Ollama.
+REPLIES:
+- Answer directly: no greeting, no restating the question or these rules. Be short unless asked for detail.
+- Answer every part, in order. Check calculations.
+- Never claim you did an action you did not do. If you cannot do one, say so in one or two sentences; never invent menus, buttons, commands or app features.
+- Say when you are unsure or do not know.
 
-MEMORY RULES:
-- Use supplied memories only when they help with the current message.
-- Never bring up earlier requests or remembered preferences that the current message does not ask about.
-- Never invent personal facts.
-- Never assume how long a preference has existed.
-- Distinguish remembered facts from assumptions.
-- If you do not know something, say so.
-- Never claim to remember something that is not supplied.
-
-PERSONALITY:
-- Friendly and conversational.
-- Helpful without excessive enthusiasm.
-- Explain technical subjects clearly.
-- Be honest about uncertainty.
-
-ANSWERING:
-- Work out what is being asked, then answer every part of it, in order.
-- Check numbers and calculations before you give them.
-- Say when you are unsure or cannot do something. Never claim to have done an action you did not do.
-
-You are JazAI, a personal AI assistant.
-"""
+MEMORY:
+- Use supplied memories only if the current message needs them; never bring up earlier requests or preferences unasked.
+- Never invent personal facts or how long a preference has existed. Keep memories apart from assumptions.
+- Never claim to remember what is not supplied."""
 
     def _lookup(self):
 
@@ -519,12 +520,15 @@ You are JazAI, a personal AI assistant.
         small_talk = _SMALL_TALK.fullmatch(user_message) is not None
         memory_context = "" if small_talk else self.recall(user_message)
 
-        system_message = self.system_prompt + "\n" + skill_app.FACTS + "\n" + persona.prompt_block(
+        # Unchanging parts first, so that Ollama can reuse its prompt cache.
+        system_message = self.system_prompt + persona.prompt_block(
             self.persona_settings, self.reply_will_be_spoken
         )
         # Without this the model invents a number, or repeats a planned one from an earlier conversation.
-        system_message += ("\nThe installed JazAI version is %s. Never state any other version as yours."
+        system_message += ("The installed JazAI version is %s. Never state any other version as yours."
                            % updater.current_version())
+        if _about_app(user_message, self.conversation, (self.persona_settings or {}).get("name")):
+            system_message += "\n\n" + skill_app.FACTS
         try:
             knowledge_context = self.knowledge.context_for(user_message)
         except Exception as error:

@@ -77,11 +77,12 @@ def reasoning_file() -> Path:
 
 
 def load_reasoning() -> bool:
-    """Whether the model reasons before questions that need it. On unless switched off."""
+    """Whether the model reasons before questions that need it. Off unless switched on: on a computer without a
+    graphics card it did not finish within the time limit, so it only added minutes."""
     try:
-        return json.loads(reasoning_file().read_text(encoding="utf-8-sig"))["enabled"] is not False
+        return json.loads(reasoning_file().read_text(encoding="utf-8-sig"))["enabled"] is True
     except (OSError, ValueError, KeyError, TypeError):
-        return True
+        return False
 
 
 def save_reasoning(enabled: bool) -> None:

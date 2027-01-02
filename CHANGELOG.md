@@ -6,6 +6,19 @@ What changed in each JazAI release, newest first. Release files and checksums ar
 
 ## [Unreleased]
 
+## [0.2.8] - 2027-01-01
+
+### Changed
+
+- The AI model gets much shorter instructions and is told to answer directly, without greetings, repeated rules or invented menus.
+- Asking JazAI to send, call, buy, pay, book, print, change files or install now gets an instant "I can't" instead of made-up steps.
+- Fewer ordinary sentences are mistaken for commands, and timers with spelled-out numbers work.
+- "Think harder" is now off unless you switch it on. On a computer without a graphics card it did not finish in time, so hard questions only took about two minutes longer.
+
+### Fixed
+
+- The check for whether the chosen model is installed used the wrong Ollama address, so tools/reasoning_check.py reported that Ollama was not running.
+
 ## [0.2.7] - 2027-01-01
 
 ### Added

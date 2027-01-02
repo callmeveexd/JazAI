@@ -16,7 +16,7 @@ from app.core import platform_support as plat
 DEFAULT_NAME = "JazAI"
 
 STYLES = {
-    "friendly": ("Friendly", "Friendly and conversational. Explain things clearly when asked."),
+    "friendly": ("Friendly", "Friendly and plain. Explain things clearly when asked."),
     "concise": ("Concise and dry",
                 "Calm, quick and efficient, with an occasional light, dry remark. "
                 "Answer first, in one to three short sentences. Skip filler, greetings and "
@@ -83,7 +83,7 @@ def prompt_block(settings: dict | None = None, will_be_spoken: bool = False) -> 
         lines.append("- Your name is %s. If asked who you are, say so." % settings["name"])
     lines.append("- " + STYLES[settings["style"]][1])
     if settings["address_as"]:
-        lines.append("- Address the user as \"%s\" occasionally, not in every reply." % settings["address_as"])
+        lines.append("- The user is called \"%s\". Use it rarely, never as a greeting." % settings["address_as"])
     if will_be_spoken:
         lines.append("- Your reply will be read aloud: use short plain sentences, no lists, no markdown, "
                      "no code unless asked, and keep it under about 60 words unless detail was requested.")

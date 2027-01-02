@@ -42,7 +42,7 @@ _PATTERNS = [
     ("wikipedia", _VERB + r" (?:on |in )?wikipedia (?:for |about |on )?(?P<q>.+)"),
     ("wikipedia", _VERB + r" (?P<q>.+?) (?:on|in|using|with) wikipedia"),
     ("wikipedia", r"(?:wikipedia|wiki) (?:article |page )?(?:on|about|for) (?P<q>.+)"),
-    ("web", r"(?:search (?:the )?(?:internet|web|net|online) for|google) (?P<q>.+)"),
+    ("web", r"(?:search (?:the )?(?:internet|web|net|online) for|google(?! (?:(?:it|that|this)$|(?:(?:maps|docs|drive|chrome) )?(?:is|was|are|has|had|says|said|keeps|vs)\b))) (?P<q>.+)"),
     ("web", r"(?:look\s?up|find|search for) (?P<q>.+?) (?:on the internet|on the web|online)"),
     ("read", r"(?:read|summari[sz]e|fetch|open and read) (?:the )?(?:web ?page |page |article |site |website |link )?(?:at |from )?(?P<q>\S+\.\S+)"),
     ("read", r"what does (?P<q>(?:https?://)?\S+\.\S+) say"),

@@ -52,6 +52,7 @@ from app.core import reminders
 from app.core import teardown
 from app.core import guide_lookup, help_tools, skills, subtasks, web_lookup, web_research, zim_library
 from app.core import task_list
+from app.core import cannot
 from app.core import understand
 from app.ui.task_queue import TaskQueue
 from app.ui import web_research_panel
@@ -930,7 +931,7 @@ class JazAIWindow(QMainWindow):
         from PySide6.QtWidgets import QCheckBox
         from app.core.model_settings import save_reasoning
 
-        self.reasoning_box = QCheckBox("Think harder on puzzles and \"why\" questions (slower)")
+        self.reasoning_box = QCheckBox("Think harder on puzzles and \"why\" questions (needs a fast computer)")
         self.reasoning_box.setToolTip(
             "For puzzles, word problems, why, compare and plan questions the model reasons before it answers. "
             "This can take a few minutes; after %d minutes it answers without. Not used for spoken replies."
@@ -1829,7 +1830,8 @@ class JazAIWindow(QMainWindow):
                     or home_actions.parse(task, states, home_actions.load_control()["control"], name) is not None
                     or home.parse(task, states, name) is not None or teardown.parse(task) is not None
                     or guide_lookup.parse(task, name) is not None or web_lookup.parse(task, name) is not None
-                    or getattr(commands.parse(task, commands.load_targets(), name), "kind", "unknown") != "unknown")
+                    or getattr(commands.parse(task, commands.load_targets(), name), "kind", "unknown") != "unknown"
+                    or cannot.answer(task, name) is not None)
 
     def queue_tasks(self, message, tasks):
         self.say("You", "#79b8ff", message)
@@ -1912,7 +1914,8 @@ class JazAIWindow(QMainWindow):
             return self.handle_skill(message, reply)
         action = commands.parse(asked, commands.load_targets(), name)
         if action is None:
-            return False
+            refusal = cannot.answer(asked, name)        # last: every real action has had its turn
+            return False if refusal is None else self.handle_skill(message, refusal)
 
         self.say("You", "#79b8ff", message)
         label = action.key or action.kind

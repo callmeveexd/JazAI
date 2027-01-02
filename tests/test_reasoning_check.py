@@ -34,6 +34,8 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path != "/api/tags":            # the real Ollama has no other list address
+            return self.send({}, 404)
         self.send({"models": [{"name": "qwen3.5:2b"}]})
 
     def do_POST(self):
